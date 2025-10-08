@@ -1,0 +1,16 @@
+version: '3'
+
+services:
+  frontend:
+    build:
+      context: .
+    volumes:
+      - .:/usr/src/app
+    ports:
+      - "3003:3003"
+    env_file:
+      - .env
+    environment:
+      REACT_APP_BASE_API_URL: ${REACT_APP_BASE_API_URL}
+      REACT_APP_API_URL: ${REACT_APP_API_URL}
+      REACT_APP_BASE_APP_URL: ${REACT_APP_BASE_APP_URL}
