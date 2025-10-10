@@ -226,5 +226,9 @@ export const REPORTS = [
   {
     id: 'project-costs-flow-report',
     name: 'Cash Flow Report',
+  },
+  {
+    id: 'new-forms-report',
+    name: 'New Forms Report',
   }
 ];

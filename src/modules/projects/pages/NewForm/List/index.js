@@ -25,22 +25,37 @@ const Page = () => {
       setLoading(true);
 
       const queryObject = {
-        populate: "*",
-        sort: ["task_code:asc", "bl_project_start:asc"],
+        populate: {
+          task: { fields: ["name"] }, // I populate task to derive activity_name and task_code
+          project: { fields: ["name"] },
+        },
+        // I removed sort on task_code since it may not exist in DB; I sort by dates/createdAt instead
+        sort: ["bl_project_start:asc", "createdAt:desc"],
         pagination: { limit: MAX_PAGINATION_LIMIT },
       };
 
       if (!_.isEmpty(filters)) queryObject["filters"] = filters;
 
       const res = await axios.get(
-        `${config?.slugs?.plural}?${qs.stringify(queryObject)}`
+        `${config?.slugs?.plural}?${qs.stringify(queryObject, { encodeValuesOnly: true })}`
       );
 
       const rows =
-        res?.data?.data?.map((item) => ({
-          id: item?.id,
-          ...item?.attributes,
-        })) || [];
+        res?.data?.data?.map((item) => {
+          const attrs = item?.attributes || {};
+          const taskRel = attrs?.task?.data;
+          const taskId = taskRel?.id;
+          const taskName = taskRel?.attributes?.name;
+
+          // I derive display fields so the table works even if task_code/activity_name are not stored
+          return {
+            id: item?.id,
+            ...attrs,
+            task_id: taskId,
+            activity_name: attrs?.activity_name ?? taskName ?? undefined,
+            task_code: attrs?.task_code ?? taskId ?? undefined,
+          };
+        }) || [];
 
       setData(rows);
       setTotal(res?.data?.meta?.pagination?.total || 0);
@@ -75,32 +90,33 @@ const Page = () => {
     }
   };
 
-  // Build Strapi filters from keyword
+  // I build Strapi filters from the keyword, including relation filters for task.name and task.id
   const buildFiltersFromKeyword = (keywordRaw) => {
     const keyword = (keywordRaw ?? "").trim();
     if (!keyword) return {};
 
-    // numeric search support for number fields
     const num = Number(keyword);
     const numericFilters = Number.isFinite(num)
       ? [
           { weightages: { $eq: num } },
           { scope: { $eq: num } },
           { completed: { $eq: num } },
+          { task: { id: { $eq: num } } }, // I allow filtering by related task id
         ]
       : [];
 
     return {
       $or: [
-        { task_code: { $containsi: keyword } },
+        // I keep plain text filters on scalar fields
         { contract_short_name: { $containsi: keyword } },
         { structure_type_fk: { $containsi: keyword } },
         { structure: { $containsi: keyword } },
         { component: { $containsi: keyword } },
         { component_id: { $containsi: keyword } },
-        { activity_name: { $containsi: keyword } },
         { unit: { $containsi: keyword } },
-        // dates as plain contains (user may type 12-11-2025 etc.)
+        // I filter by related task name since activity_name may no longer be stored
+        { task: { name: { $containsi: keyword } } },
+        // I keep date contains to match visually typed dates
         { bl_project_start: { $containsi: keyword } },
         { bl_project_finish: { $containsi: keyword } },
         ...numericFilters,
@@ -138,7 +154,6 @@ const Page = () => {
   };
 
   useEffect(() => {
-    // optional deep-link search (kept same pattern as RFIs)
     if (location?.state?.data?.name) {
       const kw = location.state.data.name?.split("-")?.[1]?.trim();
       setSearchValues({ keyword: kw });
@@ -193,7 +208,7 @@ const Page = () => {
         <div className="toolbar">
           <Input
             value={searchValues?.keyword}
-            placeholder="Search by code, activity, component, unit, etc."
+            placeholder="Search by code, activity (task), component, unit, etc."
             onChange={(e) =>
               setSearchValues((prev) => ({ ...prev, keyword: e.target.value }))
             }
