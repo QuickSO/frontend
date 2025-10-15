@@ -1,4 +1,6 @@
-// Edit config: no stage1/stage2 approver selects in the form
+// src/modules/projects/pages/Rfis/Edit/config.js
+// Edit config: now also surfaces approver remarks in the form so they're always visible,
+// and (for Admin/Contractors) editable + saved to Strapi.
 
 import { axios } from "../../../../../App";
 import config from "../config";
@@ -10,15 +12,23 @@ const floatOrUndefined = (v) => {
 };
 const formatDateOnly = (date) => {
   if (!date) return undefined;
-  try { const d = new Date(date); if (isNaN(d.getTime())) return undefined;
+  try {
+    const d = new Date(date);
+    if (isNaN(d.getTime())) return undefined;
     return d.toISOString().split("T")[0];
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 };
 const formatTimeOnly = (dateTime) => {
   if (!dateTime) return undefined;
-  try { const d = new Date(dateTime); if (isNaN(d.getTime())) return undefined;
+  try {
+    const d = new Date(dateTime);
+    if (isNaN(d.getTime())) return undefined;
     return d.toISOString().split("T")[1].slice(0, 12);
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 };
 const compact = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
 
@@ -57,8 +67,12 @@ export const makeConfig = ({ navigate /*, auth*/ }) => ({
 
     { span: 24, component: "editor", label: "Remarks", name: "remarks", placeholder: "Enter Remarks", rows: 10 },
 
-    // DISPLAY ONLY
+    // DISPLAY ONLY (current approver reflected by workflow)
     { span: 12, component: "select", label: "Assigned to (current approver)", name: "assigned_to", placeholder: "Assigned To", disabled: true },
+
+    // NEW: Always-visible approver remarks (persisted in Strapi)
+    { span: 18, component: "editor", label: "Approver 1 Remark", name: "approver1_comment", placeholder: "Approver 1 remark", rows: 6 },
+    { span: 18, component: "editor", label: "Approver 2 Remark", name: "approver2_comment", placeholder: "Approver 2 remark", rows: 6 },
   ],
 
   actions: {
@@ -78,6 +92,11 @@ export const makeConfig = ({ navigate /*, auth*/ }) => ({
           type: "BVI/NSP",
           side: values?.side || undefined,
           remarks: values?.remarks || undefined,
+
+          // NEW: persist approver remarks typed in the form
+          approver1_comment: values?.approver1_comment || undefined,
+          approver2_comment: values?.approver2_comment || undefined,
+
           chainage_from: floatOrUndefined(values?.chainage_from),
           chainage_to: floatOrUndefined(values?.chainage_to),
           length: floatOrUndefined(values?.length),

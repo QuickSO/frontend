@@ -1,5 +1,7 @@
 // src/modules/projects/pages/Rfis/Edit/index.js
-// Loads an RFI by :id (read-only form) and shows stage actions using only `assigned_to`
+// Loads an RFI by :id and shows stage actions.
+// Form is editable only in REJECTED (Admin/Contractors).
+// "Reopen" saves form fields AND re-opens workflow to Stage 1.
 
 import React, { useEffect, useMemo, useState } from "react";
 import { AddForm } from "../../../components";
@@ -44,6 +46,8 @@ const toDayjsTimeOrNull = (v) => {
   return d.isValid() ? d : null;
 };
 
+const norm = (v) => (v == null ? "" : String(v).trim().toUpperCase());
+
 const fullName = (emp) => {
   if (!emp) return "";
   const fn = emp?.first_name || "";
@@ -57,11 +61,53 @@ const currentUserName = (auth) => {
   return auth?.user?.username || auth?.user?.email || "Unknown";
 };
 
-/* A) Quick lookup from employeeId -> name */
+/* Quick lookup from employeeId -> name */
 const optionLabelByValue = (options, value) => {
   const opt = (options || []).find((o) => String(o.value) === String(value));
   return opt ? opt.label : "";
 };
+
+/* ----- Contractor check (your helper) ----- */
+const str = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+const hasContractorsRole = (u) => {
+  // Support both Strapi relation shape and plain arrays
+  const items = Array.isArray(u?.app_roles?.data)
+    ? u.app_roles.data
+    : Array.isArray(u?.app_roles)
+      ? u.app_roles
+      : [];
+
+  return items.some((r) => {
+    // Strapi relation -> r.attributes.name; plain -> r.name
+    const name = r?.attributes?.name ?? r?.name ?? "";
+    return str(name) === "contractors";
+  });
+};
+
+/* ----- helpers to build payload like config.js ----- */
+const floatOrUndefined = (v) => {
+  if (v === "" || v === null || v === undefined) return undefined;
+  const n = typeof v === "string" ? parseFloat(v) : Number(v);
+  return Number.isFinite(n) ? n : undefined;
+};
+const formatDateOnly = (date) => {
+  if (!date) return undefined;
+  try {
+    const d = new Date(date);
+    if (isNaN(d.getTime())) return undefined;
+    return d.toISOString().split("T")[0];
+  } catch {
+    return undefined;
+  }
+};
+const formatTimeOnly = (dateTime) => {
+  if (!dateTime) return undefined;
+  try {
+    const d = new Date(dateTime); if (isNaN(d.getTime())) return undefined;
+    return d.toISOString().split("T")[1].slice(0, 12);
+  } catch { return undefined; }
+};
+const compact = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
 
 /* -------------------------------------------------------------------------- */
 /*                                  Component                                 */
@@ -76,6 +122,11 @@ const Page = () => {
   const myEmployeeUid = auth?.user?.employee?.uid || auth?.user?.uid || null;
   const myName = currentUserName(auth);
   const IS_ADMIN = !!auth?.user?.is_admin;
+  const IS_CONTRACTOR = hasContractorsRole(auth?.user);
+
+  /* Keep a handle to Ant Form & latest values snapshot */
+  const [antFormApi, setAntFormApi] = useState(null);
+  const [formSnapshot, setFormSnapshot] = useState(null);
 
   const [values, setValues] = useState({
     project: [],
@@ -92,7 +143,7 @@ const Page = () => {
     REJECTED: "REJECTED",
   };
 
-  // local stage controls
+  // local stage controls (approve/reject panel still used when not rejected)
   const [nextAssigneeId, setNextAssigneeId] = useState(undefined);
   const [approverRemark, setApproverRemark] = useState("");
   const [decision, setDecision] = useState(null);
@@ -144,8 +195,8 @@ const Page = () => {
         task_description: { fields: ["name"] },
         assigned_to: { fields: ["first_name", "last_name", "uid"] },
         drawing_rfi: true,
-        stage1_approver: { fields: ["first_name", "last_name", "uid"] }, // optional fallback
-        stage2_approver: { fields: ["first_name", "last_name", "uid"] }, // optional fallback
+        stage1_approver: { fields: ["first_name", "last_name", "uid"] },
+        stage2_approver: { fields: ["first_name", "last_name", "uid"] },
       },
     };
     const res = await appAxios.get(`/rfis/${id}?${qs.stringify(q)}`);
@@ -177,29 +228,30 @@ const Page = () => {
       assigned_to_uid: a?.assigned_to?.data?.attributes?.uid || null,
       assigned_to_name: fullName(a?.assigned_to?.data?.attributes),
 
-      // approval & persisted approver names
-      stage1_approval: a?.stage1_approval || "PENDING",
-      stage2_approval: a?.stage2_approval || "PENDING",
-      approval_workflow: (a?.approval_workflow || WF.STAGE1).trim(),
+      // normalized statuses
+      stage1_approval: norm(a?.stage1_approval) || "PENDING",
+      stage2_approval: norm(a?.stage2_approval) || "PENDING",
+      approval_workflow: norm(a?.approval_workflow || WF.STAGE1),
 
       approver1_comment: a?.approver1_comment || "",
       approver2_comment: a?.approver2_comment || "",
 
-      approver1_name: a?.approver1_name || "", // persisted fields (recommended to add in Strapi)
+      approver1_name: a?.approver1_name || "",
       approver1_uid: a?.approver1_uid || "",
       approver2_name: a?.approver2_name || "",
       approver2_uid: a?.approver2_uid || "",
 
-      // OPTIONAL fallbacks if you kept old relations
       stage1_approver_name: fullName(a?.stage1_approver?.data?.attributes),
       stage2_approver_name: fullName(a?.stage2_approver?.data?.attributes),
+
+      stage1_approver_id: a?.stage1_approver?.data?.id || null,
+      stage2_approver_id: a?.stage2_approver?.data?.id || null,
 
       drawing_rfi: a?.drawing_rfi ?? undefined,
     };
 
     setRecord(flat);
 
-    // prefill remark box from the correct field
     if (flat.approval_workflow === WF.STAGE1) {
       setApproverRemark(flat.approver1_comment || "");
     } else if (flat.approval_workflow === WF.STAGE2) {
@@ -215,15 +267,31 @@ const Page = () => {
 
   const isStage1 = record?.approval_workflow === WF.STAGE1;
   const isStage2 = record?.approval_workflow === WF.STAGE2;
-  const isFinal = record && [WF.APPROVED, WF.REJECTED].includes(record.approval_workflow);
+  const isApproved = record?.approval_workflow === WF.APPROVED;
+
+  // Consider rejected if ANY status shows REJECTED
+  const isRejected = [record?.approval_workflow, record?.stage1_approval, record?.stage2_approval]
+    .map(norm)
+    .includes(WF.REJECTED);
+
+  // Only Admin/Contractors can edit, and only while rejected
+  const CAN_EDIT_FORM = (IS_ADMIN || hasContractorsRole(auth?.user)) && isRejected;
 
   const isAssignee =
     (myEmployeeId && record?.assigned_to && Number(myEmployeeId) === Number(record.assigned_to)) ||
     (myEmployeeUid && record?.assigned_to_uid && record.assigned_to_uid === myEmployeeUid);
 
+  const resolveStage1AssigneeId = () => {
+    if (record?.stage1_approver_id) return record.stage1_approver_id;
+    if (record?.approver1_uid) {
+      const m = (values.assigned_to || []).find((o) => o?._raw?.uid === record.approver1_uid);
+      if (m) return m.value;
+    }
+    return record?.assigned_to;
+  };
+
   /* -------------------------------------------------------------------------- */
-  /*                            PUT helper (updated)                            */
-  /* B) Update server, then refresh; but update UI immediately via callback     */
+  /*                                PUT helper                                  */
   /* -------------------------------------------------------------------------- */
 
   const putUpdate = async (patch, afterLocalUpdate) => {
@@ -244,10 +312,8 @@ const Page = () => {
 
       await appAxios.put(`/rfis/${record.id}`, { data: cleaned });
 
-      // Update UI immediately so names appear without waiting
       if (typeof afterLocalUpdate === "function") afterLocalUpdate();
 
-      // Then refresh from server (keeps everything in sync)
       await fetchRecord();
       notification.success({ message: "Updated successfully" });
     } catch (err) {
@@ -256,7 +322,7 @@ const Page = () => {
         err?.response?.data?.message ||
         err?.message ||
         "Update failed";
-      notification.error({ message: "Approve/Reject failed", description: msg });
+      notification.error({ message: "Update failed", description: msg });
       throw err;
     }
   };
@@ -270,7 +336,7 @@ const Page = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Hide AddForm's own Cancel/Save buttons (keeps them gone even on re-render)
+  // Always remove AddForm's Save/Cancel (we save via Reopen button)
   useEffect(() => {
     const root = document.getElementById("rfi-edit-wrap");
     if (!root) return;
@@ -295,14 +361,12 @@ const Page = () => {
   /* -------------------------------------------------------------------------- */
 
   const approverNames = useMemo(() => {
-    // Approver 1: persisted > legacy relation > (if still in stage-1) current assignee > ""
     const s1 =
       record?.approver1_name ||
       record?.stage1_approver_name ||
       (record?.approval_workflow === WF.STAGE1 ? record?.assigned_to_name : "") ||
       "";
 
-    // Approver 2: persisted > legacy relation > (if at stage-2 before action) current assignee > ""
     const s2 =
       record?.approver2_name ||
       record?.stage2_approver_name ||
@@ -315,43 +379,84 @@ const Page = () => {
   /* ---------------------------------- Render --------------------------------- */
 
   const baseConfig = require("./config").makeConfig({ navigate, auth });
-  const editConfig = { ...baseConfig, actions: null }; // never show internal save/cancel
+
+  // Build a capture helper so we always have latest AntForm + values
+  const captureForm = (antForm) => {
+    setAntFormApi(antForm);
+    try {
+      const snap = antForm.getFieldsValue(true);
+      setFormSnapshot(snap);
+    } catch (_) { }
+  };
+
+  // We'll disable AddForm via prop + always nullify actions so buttons never render.
+  const editConfig = { ...baseConfig, actions: null };
+
+  // names we want to listen for to keep snapshot in sync
+  const fieldNames = [
+    "rfi_number",
+    "project",
+    "work_desc",
+    "task_description",
+    "inspection_date",
+    "submission_date",
+    "structure_id",
+    "company_name",
+    "type",
+    "side",
+    "remarks",
+    "chainage_from",
+    "chainage_to",
+    "inspection_time",
+    "length",
+    "drawing_rfi",
+    "approver1_comment",
+    "approver2_comment",
+  ];
+
+  const onFieldChangeHandlers = fieldNames.reduce((acc, name) => {
+    acc[name] = (antForm) => captureForm(antForm);
+    return acc;
+  }, {});
+  // project needs extra behavior (preserve snapshot capture + fetch tasks)
+  onFieldChangeHandlers.project = async (antForm) => {
+    captureForm(antForm);
+    const projectId = antForm.getFieldValue("project");
+    antForm.setFieldValue("task_description", undefined);
+    await fetchTasksByProject(projectId);
+  };
 
   return (
     <>
-      {/* LOCKED FORM (always read-only) */}
+      {/* FORM (editable only while REJECTED by Admin/Contractors) */}
       <div style={{ position: "relative" }}>
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 10,
-            background: "transparent",
-            pointerEvents: "auto",
-          }}
-        />
+        {!CAN_EDIT_FORM && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 10,
+              background: "transparent",
+              pointerEvents: "auto",
+            }}
+          />
+        )}
         <div id="rfi-edit-wrap" style={{ position: "relative", zIndex: 0 }}>
           <AddForm
             config={editConfig}
             values={values}
             data={record}
-            disabled={true}
+            disabled={!CAN_EDIT_FORM}
             disabledItems={["company_name", "type", "assigned_to"]}
-            onFieldChange={{
-              project: async (antForm) => {
-                const projectId = antForm.getFieldValue("project");
-                antForm.setFieldValue("task_description", undefined);
-                await fetchTasksByProject(projectId);
-              },
-            }}
+            onFieldChange={onFieldChangeHandlers}
           />
         </div>
       </div>
 
-      {/* Stage panel (interactive) */}
-      {!isFinal && (
+      {/* Stage panel */}
+      {!isApproved && (
         <Card size="small" style={{ marginTop: 16 }}>
-          <Descriptions column={1} size="small" labelStyle={{ width: 140, fontWeight: 600 }}>
+          <Descriptions column={1} size="small" labelStyle={{ width: 180, fontWeight: 600 }}>
             <Descriptions.Item label="Approver 1">
               {approverNames.s1 || "-"}
             </Descriptions.Item>
@@ -361,7 +466,85 @@ const Page = () => {
               </Descriptions.Item>
             )}
 
-            {IS_ADMIN || isAssignee ? (
+            {/* REJECTED: Admin/Contractors can Reopen (and SAVE form changes) */}
+            {isRejected && CAN_EDIT_FORM && (
+              <>
+                <Descriptions.Item label="Status">
+                  <Text type="danger">Rejected</Text>
+                </Descriptions.Item>
+
+                <Descriptions.Item label="Reopen">
+                  <Button
+                    type="primary" // solid, not dashed
+                    onClick={async () => {
+                      try {
+                        // 1) Build payload from latest form values (snapshot or current)
+                        const v =
+                          (antFormApi && antFormApi.getFieldsValue
+                            ? antFormApi.getFieldsValue(true)
+                            : null) || formSnapshot || {};
+
+                        const payload = compact({
+                          project: v?.project,
+                          task_description: v?.task_description,
+                          rfi_number: v?.rfi_number || undefined,
+                          work_desc: v?.work_desc || undefined,
+                          structure_id: v?.structure_id || undefined,
+                          company_name: "J Kumar Infraprojects Pvt Ltd",
+                          type: "BVI/NSP",
+                          side: v?.side || undefined,
+                          remarks: v?.remarks || undefined,
+                          approver1_comment: v?.approver1_comment || undefined,
+                          approver2_comment: v?.approver2_comment || undefined,
+                          chainage_from: floatOrUndefined(v?.chainage_from),
+                          chainage_to: floatOrUndefined(v?.chainage_to),
+                          length: floatOrUndefined(v?.length),
+                          inspection_date: formatDateOnly(v?.inspection_date),
+                          submission_date: formatDateOnly(v?.submission_date),
+                          inspection_time: formatTimeOnly(v?.inspection_time),
+                          drawing_rfi:
+                            Array.isArray(v?.drawing_rfi) && v.drawing_rfi.length > 0
+                              ? v.drawing_rfi
+                              : null,
+                        });
+
+                        const s1AssigneeId = resolveStage1AssigneeId();
+                        const s1AssigneeName = optionLabelByValue(values.assigned_to, s1AssigneeId);
+
+                        // 2) Save fields + reopen workflow in a single update
+                        await putUpdate(
+                          {
+                            ...payload,
+                            approval_workflow: WF.STAGE1,
+                            stage1_approval: "PENDING",
+                            stage2_approval: "PENDING",
+                            assigned_to: s1AssigneeId,
+                          },
+                          () => {
+                            setRecord((prev) => ({
+                              ...prev,
+                              ...payload,
+                              approval_workflow: WF.STAGE1,
+                              stage1_approval: "PENDING",
+                              stage2_approval: "PENDING",
+                              assigned_to: s1AssigneeId,
+                              assigned_to_name: s1AssigneeName || prev.assigned_to_name,
+                            }));
+                          }
+                        );
+                      } catch (err) {
+                        console.log(err, ">>>>>>>>>>")
+                      }
+                    }}
+                  >
+                    Reopen & Save (Stage 1)
+                  </Button>
+                </Descriptions.Item>
+              </>
+            )}
+
+            {/* Stage actions (only assignee or admin) — hidden when rejected */}
+            {(IS_ADMIN || isAssignee) && !isRejected && (
               <>
                 <Descriptions.Item label="Action">
                   <Select
@@ -406,7 +589,6 @@ const Page = () => {
                   <div style={{ display: "flex", gap: 8 }}>
                     <Button
                       type="primary"
-                      /* C) On Apply, set both names locally (and persist if your schema has them) */
                       onClick={async () => {
                         try {
                           if (!decision) {
@@ -435,13 +617,10 @@ const Page = () => {
                                   approval_workflow: WF.STAGE2,
                                   assigned_to: nextAssigneeId,
 
-                                  // these two are persisted only if you added them to the schema; otherwise Strapi will ignore them
                                   approver1_name: myName,
                                   approver1_uid: myEmployeeUid || "",
-                                  // For Stage 2 display: we already know who the next approver is
                                   approver2_name: nextAssigneeName,
                                 },
-                                // Local UI update (instant)
                                 () => {
                                   setRecord((prev) => ({
                                     ...prev,
@@ -517,7 +696,6 @@ const Page = () => {
                             }
                           }
 
-                          // reset local UI controls
                           setDecision(null);
                           setNextAssigneeId(undefined);
                           setApproverRemark("");
@@ -542,7 +720,9 @@ const Page = () => {
                   </div>
                 </Descriptions.Item>
               </>
-            ) : (
+            )}
+
+            {!IS_ADMIN && !isAssignee && !isRejected && (
               <Descriptions.Item label="">
                 <Text type="secondary">
                   Only the current assignee (or admin) can take action at this stage.
