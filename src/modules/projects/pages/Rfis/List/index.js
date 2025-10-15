@@ -15,13 +15,16 @@ const Page = () => {
   const location = useLocation();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [pagination, setPagination] = useState({
-    pageSize: 10,
-  });
+  const [pagination, setPagination] = useState({ pageSize: 10 });
   const [total, setTotal] = useState(0);
   const [searchValues, setSearchValues] = useState({});
   const [searched, setSearched] = useState(false);
   const { user } = useSelector((state) => state?.auth);
+
+  //   Use Employee ID for all relation filters
+  const employeeId = user?.employee?.id;
+  const isAdmin = !!user?.is_admin;
+  const currentUid = user?.employee?.uid || user?.uid;
 
   const fetchData = async (params = null) => {
     try {
@@ -30,14 +33,10 @@ const Page = () => {
       const queryObject = {
         populate: "*",
         sort: ["rfi_number:asc"],
-        pagination: {
-          limit: MAX_PAGINATION_LIMIT,
-        },
+        pagination: { limit: MAX_PAGINATION_LIMIT },
       };
 
-      if (!_.isEmpty(params)) {
-        queryObject["filters"] = params;
-      }
+      if (!_.isEmpty(params)) queryObject["filters"] = params;
 
       const response = await axios.get(
         `${config?.slugs?.plural}?${qs.stringify(queryObject)}`
@@ -52,11 +51,7 @@ const Page = () => {
         );
 
         setTotal(response?.data?.meta?.pagination?.total);
-
-        setPagination({
-          ...response?.data?.meta?.pagination,
-          pageSize: 10,
-        });
+        setPagination({ ...response?.data?.meta?.pagination, pageSize: 10 });
       }
     } catch (error) {
       console.log(error);
@@ -90,52 +85,42 @@ const Page = () => {
   const getColumnFilterProps = ({ dataIndex, references = {} }) => {
     if (typeof references?.fieldName === "function") {
       const transformer = references?.fieldName;
-
-      return {
-        render: (data) => transformer(data?.data?.attributes) || "N/A",
-      };
+      return { render: (data) => transformer(data?.data?.attributes) || "N/A" };
     } else {
       return {
-        render: (data) =>
-          data?.data?.attributes?.[references?.fieldName] || "N/A",
+        render: (data) => data?.data?.attributes?.[references?.fieldName] || "N/A",
       };
     }
   };
 
   const getColumnProps = (column) => {
-    if (column?.references) {
-      return getColumnFilterProps(column);
-    }
-
+    if (column?.references) return getColumnFilterProps(column);
     return column;
   };
 
+  // --- build the search filter without adding empty objects into $and
   const onSearch = (keyword) => {
     setSearched(true);
+    const kw = searchValues?.keyword ?? keyword;
 
-    fetchData({
-      $and: [
-        {
-          $or: [
-            {
-              rfi_number: {
-                $containsi: searchValues?.keyword ?? keyword,
-              },
-            },
-            {
-              project: {
-                name: {
-                  $containsi: searchValues?.keyword ?? keyword,
-                },
-              },
-            },
-          ],
-        },
-        getFiltersForRoles(),
+    const andFilters = [];
+
+    // keyword block
+    andFilters.push({
+      $or: [
+        { rfi_number: { $containsi: kw } },
+        { project: { name: { $containsi: kw } } },
       ],
     });
-  };
 
+    // role block (skip if admin)
+    const roleFilter = getFiltersForRoles();
+    if (roleFilter && Object.keys(roleFilter).length) {
+      andFilters.push(roleFilter);
+    }
+
+    fetchData(andFilters.length ? { $and: andFilters } : undefined);
+  };
 
   const onReset = () => {
     setSearchValues({});
@@ -153,7 +138,6 @@ const Page = () => {
         <span>No matched results</span>
       );
     }
-
     return (
       <span>
         <strong>{total}</strong> total records
@@ -161,31 +145,24 @@ const Page = () => {
     );
   };
 
+
+  // Only employeeId-based filter on assigned_to. No sub_contractor. No UID fallback.
   const getFiltersForRoles = () => {
-    if (user?.is_admin) {
-      return {};
+    // Admin sees everything
+    if (isAdmin || user?.is_admin) return {};
+
+    // Prefer strict employee.id; if missing, return empty result
+    if (employeeId) {
+      return { assigned_to: { id: { $eq: employeeId } } };
     }
 
-    return {
-      $or: [
-        {
-          assigned_to: {
-            uid: user?.uid,
-          },
-        },
-        {
-          verified_by: {
-            uid: user?.id,
-          },
-        },
-        {
-          sub_contractor: {
-            uid: user?.uid,
-          },
-        },
-      ],
-    };
+    // No employee id available -> no results (change to {} if you prefer showing all)
+    return { id: { $in: [] } };
   };
+
+
+
+
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -193,16 +170,44 @@ const Page = () => {
 
   useEffect(() => {
     if (location?.state?.data?.name) {
-      setSearchValues({ keyword: location.state.data.name?.split('-')?.[1]?.trim() });
-
-      onSearch(location.state.data.name?.split('-')?.[1]?.trim());
-
+      const kw = location.state.data.name?.split("-")?.[1]?.trim();
+      setSearchValues({ keyword: kw });
+      onSearch(kw);
     } else {
-
       fetchData(getFiltersForRoles());
     }
     //  eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location?.state?.data]);
+
+  // Only assignee can edit while pending (admins always can)
+  const canEditRow = (row) => {
+    if (isAdmin) return true;
+
+    // ID-based check (most reliable)
+    const assignedId = row?.assigned_to?.data?.id;
+    let iAmAssignee = employeeId && assignedId && assignedId === employeeId;
+
+    // optional: uid fallback
+    if (!iAmAssignee) {
+      const assignedUid = row?.assigned_to?.data?.attributes?.uid;
+      iAmAssignee = currentUid && assignedUid && assignedUid === currentUid;
+    }
+
+    const wf = row?.approval_workflow;
+    const isPending = wf === "PENDING_STAGE_1" || wf === "PENDING_STAGE_2" || !wf;
+
+    let dateOk = true;
+    if (row?.due_date) {
+      const actualStartDate = new Date(row.due_date);
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      dateOk = actualStartDate >= today;
+    }
+
+    return iAmAssignee && isPending && dateOk;
+  };
+
+
 
   return (
     <DataTable
@@ -210,24 +215,17 @@ const Page = () => {
       config={{
         ...config,
         columns: config?.columns
-          ?.map((column) => ({
-            ...column,
-            ...getColumnProps(column),
-          }))
+          ?.map((column) => ({ ...column, ...getColumnProps(column) }))
           ?.concat({
             title: "Actions",
-            width: 100,
+            width: 120,
             selectable: false,
-            render: ({ id, due_date }) => {
-              const actualStartDate = new Date(due_date);
-              const currentDate = new Date();
-              const currentDateOnly = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate());
-
-              const showEditButton = actualStartDate >= currentDateOnly;
+            render: (row) => {
+              const allowEdit = canEditRow(row);
 
               return (
                 <Space>
-                  {showEditButton && (
+                  {allowEdit && (
                     <Tooltip
                       placement="bottom"
                       title={`Edit ${config?.entityNames?.singular}`}
@@ -236,7 +234,7 @@ const Page = () => {
                         icon={<EditOutlined />}
                         onClick={() =>
                           navigate(
-                            `/quick-projects/${config?.slugs?.plural}/edit/${id}`
+                            `/quick-projects/${config?.slugs?.plural}/edit/${row.id}`
                           )
                         }
                       />
@@ -247,7 +245,7 @@ const Page = () => {
                     title={`Are you sure to remove this ${config?.entityNames?.singular}?`}
                     okText="Yes"
                     cancelText="No"
-                    onConfirm={() => deleteItem(id)}
+                    onConfirm={() => deleteItem(row.id)}
                   >
                     <Tooltip
                       placement="bottom"
@@ -273,10 +271,7 @@ const Page = () => {
             value={searchValues?.keyword}
             placeholder="Search for keyword..."
             onChange={(e) =>
-              setSearchValues((prev) => ({
-                ...prev,
-                keyword: e.target.value,
-              }))
+              setSearchValues((prev) => ({ ...prev, keyword: e.target.value }))
             }
           />
 
