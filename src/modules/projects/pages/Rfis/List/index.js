@@ -22,9 +22,28 @@ const Page = () => {
   const { user } = useSelector((state) => state?.auth);
 
   //   Use Employee ID for all relation filters
+
+  const str = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+  const hasContractorsRole = (u) => {
+    // Support both Strapi relation shape and plain arrays
+    const items = Array.isArray(u?.app_roles?.data)
+      ? u.app_roles.data
+      : Array.isArray(u?.app_roles)
+        ? u.app_roles
+        : [];
+
+    return items.some((r) => {
+      // Strapi relation -> r.attributes.name; plain -> r.name
+      const name = r?.attributes?.name ?? r?.name ?? "";
+      return str(name) === "contractors";
+    });
+  };
+
   const employeeId = user?.employee?.id;
   const isAdmin = !!user?.is_admin;
   const currentUid = user?.employee?.uid || user?.uid;
+  const isContractor = hasContractorsRole(user);
+
 
   const fetchData = async (params = null) => {
     try {
@@ -160,14 +179,6 @@ const Page = () => {
     return { id: { $in: [] } };
   };
 
-
-
-
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   useEffect(() => {
     if (location?.state?.data?.name) {
       const kw = location.state.data.name?.split("-")?.[1]?.trim();
@@ -177,24 +188,26 @@ const Page = () => {
       fetchData(getFiltersForRoles());
     }
     //  eslint-disable-next-line react-hooks/exhaustive-deps
+    console.log(">>>>>>>>>>>", isContractor)
   }, [location?.state?.data]);
 
   // Only assignee can edit while pending (admins always can)
   const canEditRow = (row) => {
-    if (isAdmin) return true;
+    // Admin OR Contractors: always allow
+    if (isAdmin || isContractor) return true;
 
-    // ID-based check (most reliable)
+    // existing assignee + pending + date checks (unchanged)
     const assignedId = row?.assigned_to?.data?.id;
     let iAmAssignee = employeeId && assignedId && assignedId === employeeId;
 
-    // optional: uid fallback
     if (!iAmAssignee) {
       const assignedUid = row?.assigned_to?.data?.attributes?.uid;
       iAmAssignee = currentUid && assignedUid && assignedUid === currentUid;
     }
 
     const wf = row?.approval_workflow;
-    const isPending = wf === "PENDING_STAGE_1" || wf === "PENDING_STAGE_2" || !wf;
+    const isPending =
+      wf === "PENDING_STAGE_1" || wf === "PENDING_STAGE_2" || !wf;
 
     let dateOk = true;
     if (row?.due_date) {
