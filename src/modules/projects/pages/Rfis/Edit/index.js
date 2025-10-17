@@ -32,18 +32,17 @@ const toDayjsDateOrNull = (v) => {
 
 const toDayjsTimeOrNull = (v) => {
   if (!v) return null;
-  const s = String(v);
-  if (s.includes("T")) {
-    const d = dayjs(s);
-    return d.isValid() ? d : null;
-  }
+  const s = String(v).trim();
   if (/^\d{2}:\d{2}(:\d{2})?$/.test(s)) {
     const fmt = s.length > 5 ? "HH:mm:ss" : "HH:mm";
     const d = dayjs(s, fmt);
     return d.isValid() ? d : null;
   }
-  const d = dayjs(s);
-  return d.isValid() ? d : null;
+  if (s.includes("T")) {
+    const d = dayjs(s);
+    return d.isValid() ? d : null;
+  }
+  return null;
 };
 
 const norm = (v) => (v == null ? "" : String(v).trim().toUpperCase());
@@ -70,15 +69,13 @@ const optionLabelByValue = (options, value) => {
 /* ----- Contractor check (your helper) ----- */
 const str = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 const hasContractorsRole = (u) => {
-  // Support both Strapi relation shape and plain arrays
   const items = Array.isArray(u?.app_roles?.data)
     ? u.app_roles.data
     : Array.isArray(u?.app_roles)
-      ? u.app_roles
-      : [];
+    ? u.app_roles
+    : [];
 
   return items.some((r) => {
-    // Strapi relation -> r.attributes.name; plain -> r.name
     const name = r?.attributes?.name ?? r?.name ?? "";
     return str(name) === "contractors";
   });
@@ -90,6 +87,7 @@ const floatOrUndefined = (v) => {
   const n = typeof v === "string" ? parseFloat(v) : Number(v);
   return Number.isFinite(n) ? n : undefined;
 };
+
 const formatDateOnly = (date) => {
   if (!date) return undefined;
   try {
@@ -100,14 +98,48 @@ const formatDateOnly = (date) => {
     return undefined;
   }
 };
+
+// Always output HH:mm:ss (Strapi time field)
 const formatTimeOnly = (dateTime) => {
   if (!dateTime) return undefined;
   try {
-    const d = new Date(dateTime); if (isNaN(d.getTime())) return undefined;
-    return d.toISOString().split("T")[1].slice(0, 12);
-  } catch { return undefined; }
+    const s = String(dateTime).trim();
+    if (/^\d{2}:\d{2}(:\d{2})?$/.test(s)) {
+      const [hh, mm, ss = "00"] = s.split(":");
+      return `${hh}:${mm}:${ss}`;
+    }
+    const d = new Date(dateTime);
+    if (isNaN(d.getTime())) return undefined;
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  } catch {
+    return undefined;
+  }
 };
-const compact = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
+
+const compact = (obj) =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
+
+// Extract Strapi media IDs from AntD Upload file list
+const extractMediaIds = (list = []) =>
+  (Array.isArray(list) ? list : [])
+    .map((f) => {
+      if (f?.id) return f.id; // existing media
+      const resp = f?.response;
+      if (!resp) return null;
+
+      if (Array.isArray(resp)) return resp[0]?.id || null; // some uploaders return array
+      if (resp?.id) return resp.id || null;
+
+      const nested = f?.originFileObj?.response;
+      if (Array.isArray(nested)) return nested[0]?.id || null;
+      if (nested?.id) return nested.id || null;
+
+      return null;
+    })
+    .filter(Boolean);
 
 /* -------------------------------------------------------------------------- */
 /*                                  Component                                 */
@@ -122,7 +154,6 @@ const Page = () => {
   const myEmployeeUid = auth?.user?.employee?.uid || auth?.user?.uid || null;
   const myName = currentUserName(auth);
   const IS_ADMIN = !!auth?.user?.is_admin;
-  const IS_CONTRACTOR = hasContractorsRole(auth?.user);
 
   /* Keep a handle to Ant Form & latest values snapshot */
   const [antFormApi, setAntFormApi] = useState(null);
@@ -195,8 +226,6 @@ const Page = () => {
         task_description: { fields: ["name"] },
         assigned_to: { fields: ["first_name", "last_name", "uid"] },
         drawing_rfi: true,
-        stage1_approver: { fields: ["first_name", "last_name", "uid"] },
-        stage2_approver: { fields: ["first_name", "last_name", "uid"] },
       },
     };
     const res = await appAxios.get(`/rfis/${id}?${qs.stringify(q)}`);
@@ -241,13 +270,17 @@ const Page = () => {
       approver2_name: a?.approver2_name || "",
       approver2_uid: a?.approver2_uid || "",
 
-      stage1_approver_name: fullName(a?.stage1_approver?.data?.attributes),
-      stage2_approver_name: fullName(a?.stage2_approver?.data?.attributes),
-
-      stage1_approver_id: a?.stage1_approver?.data?.id || null,
-      stage2_approver_id: a?.stage2_approver?.data?.id || null,
-
-      drawing_rfi: a?.drawing_rfi ?? undefined,
+      // Media mapped for AntD Upload (keep id!)
+      drawing_rfi: Array.isArray(a?.drawing_rfi?.data)
+        ? a.drawing_rfi.data.map((f) => ({
+            id: f.id,
+            uid: String(f.id),
+            name: f.attributes?.name,
+            url: f.attributes?.url?.startsWith("http")
+              ? f.attributes.url
+              : `${API_URL}${f.attributes?.url}`,
+          }))
+        : [],
     };
 
     setRecord(flat);
@@ -282,7 +315,6 @@ const Page = () => {
     (myEmployeeUid && record?.assigned_to_uid && record.assigned_to_uid === myEmployeeUid);
 
   const resolveStage1AssigneeId = () => {
-    if (record?.stage1_approver_id) return record.stage1_approver_id;
     if (record?.approver1_uid) {
       const m = (values.assigned_to || []).find((o) => o?._raw?.uid === record.approver1_uid);
       if (m) return m.value;
@@ -363,13 +395,11 @@ const Page = () => {
   const approverNames = useMemo(() => {
     const s1 =
       record?.approver1_name ||
-      record?.stage1_approver_name ||
       (record?.approval_workflow === WF.STAGE1 ? record?.assigned_to_name : "") ||
       "";
 
     const s2 =
       record?.approver2_name ||
-      record?.stage2_approver_name ||
       (record?.approval_workflow === WF.STAGE2 ? record?.assigned_to_name : "") ||
       "";
 
@@ -386,7 +416,7 @@ const Page = () => {
     try {
       const snap = antForm.getFieldsValue(true);
       setFormSnapshot(snap);
-    } catch (_) { }
+    } catch (_) {}
   };
 
   // We'll disable AddForm via prop + always nullify actions so buttons never render.
@@ -418,7 +448,6 @@ const Page = () => {
     acc[name] = (antForm) => captureForm(antForm);
     return acc;
   }, {});
-  // project needs extra behavior (preserve snapshot capture + fetch tasks)
   onFieldChangeHandlers.project = async (antForm) => {
     captureForm(antForm);
     const projectId = antForm.getFieldValue("project");
@@ -475,10 +504,10 @@ const Page = () => {
 
                 <Descriptions.Item label="Reopen">
                   <Button
-                    type="primary" // solid, not dashed
+                    type="primary"
                     onClick={async () => {
                       try {
-                        // 1) Build payload from latest form values (snapshot or current)
+                        // Build payload from latest form values (snapshot or current)
                         const v =
                           (antFormApi && antFormApi.getFieldsValue
                             ? antFormApi.getFieldsValue(true)
@@ -502,16 +531,12 @@ const Page = () => {
                           inspection_date: formatDateOnly(v?.inspection_date),
                           submission_date: formatDateOnly(v?.submission_date),
                           inspection_time: formatTimeOnly(v?.inspection_time),
-                          drawing_rfi:
-                            Array.isArray(v?.drawing_rfi) && v.drawing_rfi.length > 0
-                              ? v.drawing_rfi
-                              : null,
+                          drawing_rfi: extractMediaIds(v?.drawing_rfi),
                         });
 
                         const s1AssigneeId = resolveStage1AssigneeId();
                         const s1AssigneeName = optionLabelByValue(values.assigned_to, s1AssigneeId);
 
-                        // 2) Save fields + reopen workflow in a single update
                         await putUpdate(
                           {
                             ...payload,
@@ -532,8 +557,19 @@ const Page = () => {
                             }));
                           }
                         );
+
+                        notification.success({
+                          message: "RFI Reopened",
+                          description: "Form changes saved and sent for Stage 1 approval.",
+                          placement: "topRight",
+                        });
                       } catch (err) {
-                        console.log(err, ">>>>>>>>>>")
+                        console.log(err, ">>>>>>>>>>");
+                        notification.error({
+                          message: "Failed to Reopen RFI",
+                          description: err?.message || "Something went wrong while reopening the form.",
+                          placement: "topRight",
+                        });
                       }
                     }}
                   >
@@ -573,9 +609,7 @@ const Page = () => {
                   </Descriptions.Item>
                 )}
 
-                <Descriptions.Item
-                  label={`Remark (${isStage1 ? "Approver 1" : "Approver 2"})`}
-                >
+                <Descriptions.Item label={`Remark (${isStage1 ? "Approver 1" : "Approver 2"})`}>
                   <TextArea
                     placeholder="Add your remark"
                     value={approverRemark}
