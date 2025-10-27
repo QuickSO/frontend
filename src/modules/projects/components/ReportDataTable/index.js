@@ -19,9 +19,10 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { axios } from "../../../../App";
 import html2canvas from "html2canvas";
+import html2pdf from "html2pdf.js";
 import { DownloadTableExcel } from "react-export-table-to-excel";
 import { STRAPI_URL } from "../../../../constants";
-import moment from "moment"
+import moment from "moment";
 
 const { Option } = Select;
 
@@ -42,16 +43,18 @@ const ReportDataTable = ({
   task_images,
   use_handlePrint = false,
   searchValues = null,
-  handleRowClick = () => { }
+  handleRowClick = () => {},
 }) => {
   const [selectedColumns, setSelectedColumns] = useState([]);
   const [letterheadFileName, setLetterheadFileName] = useState("");
   const [showsModal, setShowsModal] = useState(false);
   const [letterheads, setLetterheads] = useState([]);
   const tableRef = useRef(null);
+  const excelRef = useRef(null);
+
+  // Hidden containers for print/PDF
   const componentRef = useRef();
   const componentRef2 = useRef();
-
 
   const selectColumn = (dataIndex) => {
     if (selectedColumns?.indexOf(dataIndex) > -1) {
@@ -66,10 +69,10 @@ const ReportDataTable = ({
       return buttons;
     } else {
       return [
-        <Tooltip placement="top" title="Add new item">
+        <Tooltip placement="top" title="Add new item" key="add">
           <Button icon={<PlusOutlined />} onClick={actions?.onAdd} />
         </Tooltip>,
-        <Tooltip placement="top" title="Refresh">
+        <Tooltip placement="top" title="Refresh" key="refresh">
           <Button icon={<ReloadOutlined />} onClick={actions?.onRefresh} />
         </Tooltip>,
       ];
@@ -79,146 +82,105 @@ const ReportDataTable = ({
   const fetchLetterheads = async () => {
     try {
       const resp = await axios.get(`/letterheads?populate=*`);
-
       if (resp?.data?.data?.length > 0) {
         const results = resp?.data?.data?.map((record, index) => {
-          let fileName =
-            record?.attributes?.image_file?.data?.attributes?.url?.split(
-              "/"
-            )[2] || "";
-
-          if (index === 0) {
-            setLetterheadFileName(fileName);
-          }
-
-          return {
-            id: record?.id,
-            name: record?.attributes?.name,
-            file_name: fileName,
-          };
+          const fileName =
+            record?.attributes?.image_file?.data?.attributes?.url?.split("/")[2] || "";
+          if (index === 0) setLetterheadFileName(fileName);
+          return { id: record?.id, name: record?.attributes?.name, file_name: fileName };
         });
-
         setLetterheads(results);
       }
-    } catch (error) { }
+    } catch (error) {}
   };
 
+  // ---------- jsPDF + autoTable flow ----------
   const downloadPDF = async () => {
     const doc = new jsPDF();
 
-    // Capture the bar graph as an image
+    // Capture charts
     let barImgData = null;
     let pieImgData = null;
     let pieImgData2 = null;
-    const barGraph = document.getElementById('barGraph');
-    const pieChart = document.getElementById('pieChart');
-    const pieChart2 = document.getElementById('pieChart2');
+    const barGraph = document.getElementById("barGraph");
+    const pieChart = document.getElementById("pieChart");
+    const pieChart2 = document.getElementById("pieChart2");
 
     if (barGraph) {
-      const canvas = await html2canvas(barGraph);
-      barImgData = canvas.toDataURL('image/png');
+      const canvas = await html2canvas(barGraph, { useCORS: true });
+      barImgData = canvas.toDataURL("image/png");
     }
-
     if (pieChart) {
-      const canvas = await html2canvas(pieChart);
-      pieImgData = canvas.toDataURL('image/png');
+      const canvas = await html2canvas(pieChart, { useCORS: true });
+      pieImgData = canvas.toDataURL("image/png");
     }
-
     if (pieChart2) {
-      const canvas = await html2canvas(pieChart2);
-      pieImgData2 = canvas.toDataURL('image/png');
+      const canvas = await html2canvas(pieChart2, { useCORS: true });
+      pieImgData2 = canvas.toDataURL("image/png");
     }
 
-    // Fetch header image
-    const headerResp = await axios.get(`/utils/image-to-base64?file_name=${letterheadFileName}`);
+    // Header image (guard 404s)
+    let headerB64 = null;
+    try {
+      const headerResp = await axios.get(`/utils/image-to-base64?file_name=${letterheadFileName}`);
+      if (headerResp?.data?.success) headerB64 = headerResp?.data?.data;
+    } catch (e) {
+      headerB64 = null;
+    }
 
-    let finalY = 60; // Starting y-coordinate after the header and title
+    let finalY = 60; // after header
 
-    // Filter out the column with the title "Actions"
-    const filteredColumns = config?.columns?.filter((column) => column?.title !== 'Actions');
+    // Filter out "Actions" column
+    const filteredColumns = config?.columns?.filter((column) => column?.title !== "Actions");
 
     autoTable(doc, {
       head: [filteredColumns?.map((column) => column?.title)],
       body: data?.map((record) => {
         let results = [];
-
         filteredColumns?.forEach((column) => {
           let value = record?.[column?.dataIndex];
-
           if (column?.references) {
-            if (typeof column?.references?.fieldName === 'function') {
+            if (typeof column?.references?.fieldName === "function") {
               const transformer = column?.references?.fieldName;
-              value = transformer(record) || 'N/A';
+              value = transformer(record) || "N/A";
             } else {
-              value = record?.[column?.dataIndex]?.data?.attributes?.[column?.references?.fieldName] || 'N/A';
+              value =
+                record?.[column?.dataIndex]?.data?.attributes?.[column?.references?.fieldName] ||
+                "N/A";
             }
           }
-
           results.push(value);
         });
-
         return results;
       }),
       didDrawPage: function (data) {
-        if (headerResp?.data?.success) {
-          doc.addImage(
-            headerResp?.data?.data,
-            'JPEG',
-            0,
-            0,
-            doc.internal.pageSize.width,
-            30
-          );
+        if (headerB64) {
+          doc.addImage(headerB64, "JPEG", 0, 0, doc.internal.pageSize.width, 30);
         }
-        finalY = data.cursor.y + 20; // Adjust finalY based on where autoTable ends
+        finalY = data.cursor.y + 20;
       },
       margin: { top: 40, left: 10, right: 10 },
-      headStyles: {
-        fillColor: [240, 240, 240], // Set header background to light gray
-        textColor: [0, 0, 0], // Set header text color to black
-        fontSize: 8, // Adjust the font size of the header text
-        halign: 'left', // Align text to the left
-      },
-      bodyStyles: {
-        textColor: [0, 0, 0], // Set body text color to black
-        fontSize: 8, // Set the font size of the body text
-        minCellHeight: 12, // Simulate padding by setting minimum cell height
-        halign: 'left' // Align text to the left
-      },
-      alternateRowStyles: { fillColor: [255, 255, 255] }, // No alternate row colors
-      styles: {
-        fontSize: 8,
-        fillColor: [255, 255, 255] // Ensure the row background is always white
-      }
+      headStyles: { fillColor: [240, 240, 240], textColor: [0, 0, 0], fontSize: 8, halign: "left" },
+      bodyStyles: { textColor: [0, 0, 0], fontSize: 8, minCellHeight: 12, halign: "left" },
+      alternateRowStyles: { fillColor: [255, 255, 255] },
+      styles: { fontSize: 8, fillColor: [255, 255, 255] },
     });
-
-    // Function to draw image without border in the center of the page
-    const drawImageWithoutBorder = (doc, imgData, x, y, maxWidth) => {
-      const imgProps = doc.getImageProperties(imgData);
-      const imgWidth = imgProps.width;
-      const imgHeight = imgProps.height;
-      const aspectRatio = imgWidth / imgHeight;
-
-      const finalWidth = maxWidth;
-      const finalHeight = finalWidth / aspectRatio;
-
-      // Draw image
-      doc.addImage(imgData, 'PNG', x, y, finalWidth, finalHeight);
-
-      return finalHeight; // Return the total height used by the image
-    };
 
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
-    const margin = 20; // Margin from the sides
-
-    // Calculate the available width for images
+    const margin = 20;
     const availableWidth = pageWidth - margin * 2;
-
-    // Ensure there's enough space between autoTable content and charts
     finalY = Math.max(finalY, 60);
 
-    // Helper function to add a new page if the content exceeds the page height
+    const drawImageWithoutBorder = (doc, imgData, x, y, maxWidth) => {
+      const imgProps = doc.getImageProperties(imgData);
+      const aspectRatio = imgProps.width / imgProps.height;
+      const finalWidth = maxWidth;
+      const finalHeight = finalWidth / aspectRatio;
+      doc.addImage(imgData, "PNG", x, y, finalWidth, finalHeight);
+      return finalHeight;
+    };
+
     const addImageWithAutoPageBreak = (imgData, maxWidth, title) => {
       const imgProps = doc.getImageProperties(imgData);
       const aspectRatio = imgProps.width / imgProps.height;
@@ -226,221 +188,163 @@ const ReportDataTable = ({
 
       if (finalY + imgHeight > pageHeight - 20) {
         doc.addPage();
-        finalY = 20; // Reset Y coordinate for the new page
+        finalY = 20;
       }
 
       if (title) {
         doc.setFontSize(12);
         doc.text(title, margin, finalY);
-        finalY += 20; // Adjust finalY to add space between the title and the table
+        finalY += 20;
       }
 
       finalY += drawImageWithoutBorder(doc, imgData, margin, finalY, maxWidth);
     };
 
-    // Draw bar graph image
-    if (barImgData) {
-      addImageWithAutoPageBreak(barImgData, availableWidth, '');
-    }
-
-    // Add some space between the charts
+    if (barImgData) addImageWithAutoPageBreak(barImgData, availableWidth, "");
     finalY += 40;
+    if (pieImgData) addImageWithAutoPageBreak(pieImgData, availableWidth, config?.pie_title);
+    if (pieImgData2) addImageWithAutoPageBreak(pieImgData2, availableWidth, config?.pie_title);
 
-    // Draw pie chart image without border
-    if (pieImgData) {
-      addImageWithAutoPageBreak(pieImgData, availableWidth, config?.pie_title);
-    }
-
-    if (pieImgData2) {
-      addImageWithAutoPageBreak(pieImgData2, availableWidth, config?.pie_title);
-    }
-
-    // Add projects table if there is project data
     if (projects_data && projects_data.length > 0) {
-      finalY += 20; // Add some space before the new table
-
-      // Draw the project title
+      finalY += 20;
       doc.setFontSize(12);
       doc.text(config?.project_title, margin, finalY);
-      finalY += 10; // Adjust finalY to add space between the title and the table
+      finalY += 10;
 
       autoTable(doc, {
         head: [projects_column?.map((column) => column?.title)],
         body: projects_data?.map((record) => {
           let results = [];
-
           projects_column?.forEach((column) => {
             let value = record?.[column?.dataIndex];
-
             if (column?.references) {
-              if (typeof column?.references?.fieldName === 'function') {
+              if (typeof column?.references?.fieldName === "function") {
                 const transformer = column?.references?.fieldName;
-                value = transformer(record) || 'N/A';
+                value = transformer(record) || "N/A";
               } else {
-                value = record?.[column?.dataIndex]?.data?.attributes?.[column?.references?.fieldName] || 'N/A';
+                value =
+                  record?.[column?.dataIndex]?.data?.attributes?.[column?.references?.fieldName] ||
+                  "N/A";
               }
             }
-
             results.push(value);
           });
-
           return results;
         }),
         startY: finalY,
-        margin: {
-          top: 10,
-        },
-        headStyles: {
-          fillColor: [199, 199, 199], // Set header background to light gray
-          textColor: [0, 0, 0], // Set header text color to black
-          fontSize: 8, // Adjust the font size of the header text
-          halign: 'left' // Align text to the left
-        },
-        bodyStyles: {
-          textColor: [0, 0, 0], // Set body text color to black
-          fontSize: 8, // Set the font size of the body text
-          minCellHeight: 12, // Simulate padding by setting minimum cell height
-          halign: 'left' // Align text to the left
-        },
-        alternateRowStyles: { fillColor: [255, 255, 255] }, // No alternate row colors
-        styles: {
-          fontSize: 8,
-          fillColor: [255, 255, 255] // Ensure the row background is always white
-        }
+        margin: { top: 10 },
+        headStyles: { fillColor: [199, 199, 199], textColor: [0, 0, 0], fontSize: 8, halign: "left" },
+        bodyStyles: { textColor: [0, 0, 0], fontSize: 8, minCellHeight: 12, halign: "left" },
+        alternateRowStyles: { fillColor: [255, 255, 255] },
+        styles: { fontSize: 8, fillColor: [255, 255, 255] },
       });
     }
 
-    if (report_name) {
-      doc.save(`${report_name}.pdf`);
-    } else {
-      doc.save(`${config?.slugs?.plural}.pdf`);
-    }
+    doc.save(`${report_name || config?.slugs?.plural}.pdf`);
   };
+  // --------------------------------------------------------------------
 
+  // ---------- html2pdf DOM flow ----------
   async function handlePrint() {
+    const printNode = componentRef?.current?.cloneNode(true);
+    if (!printNode) return;
 
-    // Get the element to convert to PDF
-    let element = componentRef?.current?.innerHTML;
+    printNode.style.position = "absolute";
+    printNode.style.left = "-9999px";
+    printNode.style.top = "0";
+    printNode.style.width = "794px";
+    printNode.style.padding = "12px";
 
-    // Capture the HTML of the second table (from componentRef2)
-    const tableHTML2 = componentRef2?.current?.querySelector('table')?.outerHTML;
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `
+      table { table-layout: fixed !important; width: 100% !important; }
+      th, td { white-space: normal !important; word-break: break-word !important; }
+      .ant-table, .ant-table table { font-size: 11px !important; }
+      img { max-width: 100%; height: auto; }
+      /* kill any sticky / fixed cells that can leak into viewport */
+      .ant-table-sticky-holder,
+      .ant-table-sticky-scroll { display:none !important; }
+      .ant-table-thead > tr > th,
+      .ant-table-tbody > tr > td,
+      .ant-table-cell-fix-left,
+      .ant-table-cell-fix-right {
+        position: static !important; left:auto !important; right:auto !important;
+      }
+    `;
+    printNode.prepend(styleEl);
 
-    if (tableHTML2) {
-      element += `
-          <div style="page-break-inside: avoid; page-break-before: always; padding: 40px 0;">
-            ${tableHTML2}
-          </div>
-        `;
-    }
+    Array.from(printNode.querySelectorAll("img")).forEach((img) => {
+      img.crossOrigin = "anonymous";
+      img.addEventListener("error", () => img.remove());
+    });
 
-    // Get references to the chart elements
-    const barGraph = document.getElementById('barGraph');
-    const pieChart = document.getElementById('pieChart');
-    const pieChart2 = document.getElementById('pieChart2');
+    const barGraph = document.getElementById("barGraph");
+    const pieChart = document.getElementById("pieChart");
+    const pieChart2 = document.getElementById("pieChart2");
 
-    // Initialize variables to store the images (empty by default)
-    let barGraphImage = '';
-    let pieChartImage = '';
-    let pieChartImage2 = '';
+    const chartsWrap = document.createElement("div");
+    chartsWrap.style.padding = "24px 0";
+    chartsWrap.style.pageBreakInside = "avoid";
+    chartsWrap.style.pageBreakBefore = "always";
+    chartsWrap.style.textAlign = "center";
+
+    const addImg = (src) => {
+      const img = document.createElement("img");
+      img.src = src;
+      img.style.pageBreakInside = "avoid";
+      chartsWrap.appendChild(img);
+    };
 
     try {
-      // Check if barGraph exists before capturing it
       if (barGraph) {
-        barGraphImage = await html2canvas(barGraph, { useCORS: true }).then((canvas) => canvas.toDataURL('image/jpeg', 1.0));
+        const c = await html2canvas(barGraph, { useCORS: true });
+        addImg(c.toDataURL("image/jpeg", 1.0));
       }
-
-      // Check if pieChart exists before capturing it
       if (pieChart) {
-        pieChartImage = await html2canvas(pieChart, { useCORS: true }).then((canvas) => canvas.toDataURL('image/jpeg', 1.0));
+        const c = await html2canvas(pieChart, { useCORS: true });
+        addImg(c.toDataURL("image/jpeg", 1.0));
       }
-
       if (pieChart2) {
-        pieChartImage2 = await html2canvas(pieChart2, { useCORS: true }).then((canvas) => canvas.toDataURL('image/jpeg', 1.0));
+        const c = await html2canvas(pieChart2, { useCORS: true });
+        addImg(c.toDataURL("image/jpeg", 1.0));
       }
-    } catch (error) {
-      console.error("Error capturing charts: ", error);
+    } catch (err) {
+      console.error("Chart capture error:", err);
     }
 
-    // Prepare a container for the captured charts
-    let chartsHTML = '';
+    printNode.appendChild(chartsWrap);
 
-    if (barGraphImage) {
-      chartsHTML += `
-          <div style="padding: 40px 0; text-align: center; page-break-before: always;">
-            <img src="${barGraphImage}" alt="Bar Graph" style="page-break-inside: avoid;" />
-          </div>
-        `;
-    }
+    document.body.appendChild(printNode);
 
-    if (pieChartImage) {
-      chartsHTML += `
-          <div style=" text-align: center; page-break-inside: avoid; max-width: 50%">
-            <img src="${pieChartImage}" alt="Pie Chart" style="page-break-inside: avoid;" />
-          </div>
-        `;
-    }
-
-    if (pieChartImage2) {
-      chartsHTML += `
-          <div style="text-align: center; page-break-inside: avoid;">
-            <img src="${pieChartImage2}" alt="Pie Chart" style="page-break-inside: avoid;" />
-          </div>
-        `;
-    }
-
-    // Append the chart images into the HTML content
-    element += chartsHTML;
-
-
-    // Options for html2pdf
-    var opt = {
+    const opt = {
       margin: [0.03, 0.3, 0.3, 0.3],
-      filename: config?.slugs?.plural + ".pdf",
-      image: { type: "jpeg", quality: 0.5 },
-      pagebreak: {
-        avoid: 'img, tr',    // Avoid page breaks inside images and table rows
-        mode: ['avoid-all', 'css', 'legacy'],  // Add 'css' and 'legacy' modes for better compatibility
-      },
-      html2canvas: {
-        scale: 5,
-        useCORS: true,
-      },
+      filename: `${config?.slugs?.plural}.pdf`,
+      image: { type: "jpeg", quality: 0.85 },
+      pagebreak: { avoid: "img, tr", mode: ["css", "legacy"] },
+      html2canvas: { scale: 2, useCORS: true, windowWidth: 794 },
       jsPDF: { unit: "in", format: "a4", orientation: "portrait" },
       compressImage: false,
     };
 
-
-    // Generate the PDF
     setTimeout(() => {
-      // Generate the PDF
-      import("html2pdf.js").then((html2pdf) => {
-        html2pdf.default().set(opt).from(element).save();
-      });
-    }, 500);  // 500ms delay
-
+      console.log("printNode innerHTML length:", printNode.innerHTML.length);
+      html2pdf().set(opt).from(printNode).save().then(() => printNode.remove());
+    }, 150);
   }
+  // ------------------------------------------------------------------------
 
   const onSubmit = () => {
     setShowsModal(false);
-    if (use_handlePrint) {
-      handlePrint()
-    } else {
-      downloadPDF();
-    }
+    downloadPDF(); // always use jsPDF path
   };
 
   useEffect(() => {
     fetchLetterheads();
-
     setSelectedColumns(
-      config?.columns
-        ?.filter((column) => column?.selectable)
-        ?.map((column) => column?.dataIndex)
+      config?.columns?.filter((column) => column?.selectable)?.map((column) => column?.dataIndex)
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  console.log('Report Table', searchValues)
 
   return (
     <>
@@ -461,24 +365,20 @@ const ReportDataTable = ({
       <PageHeader
         title={config?.pageTitle}
         extra={[
-          <Space>
+          <Space key="actions">
             {renderButtons()}
 
             <Tooltip placement="top" title="Download PDF">
-              <Button
-                icon={<ImFilePdf style={{ margin: "0 auto" }} />}
-                onClick={() => setShowsModal(true)}
-              />
+              <Button icon={<ImFilePdf style={{ margin: "0 auto" }} />} onClick={() => setShowsModal(true)} />
             </Tooltip>
 
             <DownloadTableExcel
               filename={`${config?.slugs?.plural} report`}
               sheet="report"
-              currentTableRef={tableRef.current}
+              currentTableRef={excelRef.current}
             >
               <Tooltip placement="top" title="Download Excel">
-                <Button icon={<DownloadOutlined />}>
-                </Button>
+                <Button icon={<DownloadOutlined />}></Button>
               </Tooltip>
             </DownloadTableExcel>
 
@@ -497,110 +397,167 @@ const ReportDataTable = ({
 
       {data && selectedColumns?.length > 0 && (
         <Table
-          style={{ overflow: "auto" }}
+          scroll={{ x: "max-content" }}
           columns={config?.columns?.filter(
-            (column) =>
-              column?.title === "Actions" ||
-              selectedColumns?.indexOf(column?.dataIndex) > -1
+            (column) => column?.title === "Actions" || selectedColumns?.indexOf(column?.dataIndex) > -1
           )}
           rowKey={(record) => record.id}
           dataSource={data}
           pagination={pagination}
           loading={loading}
-          onRow={(record) => ({
-            onClick: () => handleRowClick(record),
-          })}
+          onRow={(record) => ({ onClick: () => handleRowClick(record) })}
         />
       )}
 
-      {data?.length > 0 && (
+      {/* Render the hidden print table ONLY when needed (prevents sticky leaks) */}
+      {use_handlePrint && showsModal && data?.length > 0 && (
         <div
           ref={componentRef}
-          style={{ position: "absolute", left: "-9999px", top: 0 }}
+          style={{ position: "absolute", left: "-9999px", top: 0, width: "794px", padding: "12px" }}
         >
-          {(/\.(png|jpe?g)$/i.test(letterheadFileName)) && (
+          <style>
+            {`
+              table { table-layout: fixed !important; width: 100% !important; }
+              th, td { white-space: normal !important; word-break: break-word !important; }
+              .ant-table, .ant-table table { font-size: 11px !important; }
+              .ant-table-sticky-holder, .ant-table-sticky-scroll { display:none !important; }
+              .ant-table-thead > tr > th,
+              .ant-table-tbody > tr > td,
+              .ant-table-cell-fix-left,
+              .ant-table-cell-fix-right {
+                position: static !important; left:auto !important; right:auto !important;
+              }
+            `}
+          </style>
+
+          {/\.(png|jpe?g)$/i.test(letterheadFileName) && (
             <img
               src={`${STRAPI_URL}/uploads/${letterheadFileName}`}
               alt="Letterhead"
-              style={{
-                width: '100%',
-                height: '150px',
-                zIndex: -1, // Ensure it is behind other content
-                marginBottom: '40px',
-                objectFit: 'cover'
-              }}
+              crossOrigin="anonymous"
+              onError={(e) => e.currentTarget.remove()}
+              style={{ width: "100%", height: "150px", zIndex: -1, marginBottom: "40px", objectFit: "cover" }}
             />
           )}
 
-          {searchValues && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', margin: '0 0 50px' }}>
-              <p style={{ fontSize: '20px' }}>{moment(searchValues?.start_date).format("DD-MM-YYYY")}&nbsp; - &nbsp;{moment(searchValues?.end_date).format("DD-MM-YYYY")}</p>
+          {searchValues && (searchValues?.start_date || searchValues?.end_date) && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                textAlign: "center",
+                margin: "0 0 50px",
+              }}
+            >
+              <p style={{ fontSize: "20px" }}>
+                {searchValues?.start_date ? moment(searchValues?.start_date).format("DD-MM-YYYY") : "-"}
+                &nbsp; - &nbsp;
+                {searchValues?.end_date ? moment(searchValues?.end_date).format("DD-MM-YYYY") : "-"}
+              </p>
             </div>
           )}
+
           <Table
-            style={{ overflow: "auto" }}
+            scroll={{ x: "max-content" }}
             columns={config?.columns?.filter(
               (column) =>
-                column?.title === "Actions" ||
-                selectedColumns?.indexOf(column?.dataIndex) > -1
+                column?.title === "Actions" || selectedColumns?.indexOf(column?.dataIndex) > -1
             )}
             rowKey={(record) => record.id}
             dataSource={data}
             pagination={false}
             loading={loading}
-            onRow={(record) => ({
-              onClick: () => handleRowClick(record),
-            })}
+            onRow={(record) => ({ onClick: () => handleRowClick(record) })}
           />
         </div>
       )}
 
-      {projects_data?.length > 0 && (
-        <div
-          ref={componentRef2}
-          style={{ position: "absolute", left: "-9999px", top: 0 }}
-        >
-          <Table
-            dataSource={projects_data}
-            columns={projects_column}
-            pagination={10}
-          />
+      {/* Gate the projects print table too */}
+      {use_handlePrint && showsModal && projects_data?.length > 0 && (
+        <div ref={componentRef2} style={{ position: "absolute", left: "-9999px", top: 0 }}>
+          <Table dataSource={projects_data} columns={projects_column} pagination={10} />
         </div>
       )}
 
-
-      {/* // Table for Download Excel */}
+      {/* (Legacy) Hidden AntD table – safe to keep, not referenced by Excel */}
       {selectedColumns?.length > 0 && (
-        <div ref={tableRef} style={{ display: 'none' }}>
+        <div ref={tableRef} style={{ display: "none" }}>
           <Table
-            style={{ overflow: "auto" }}
+            scroll={{ x: "max-content" }}
             columns={config?.columns?.filter(
               (column) =>
-                column?.title === "Actions" ||
-                selectedColumns?.indexOf(column?.dataIndex) > -1
+                column?.title === "Actions" || selectedColumns?.indexOf(column?.dataIndex) > -1
             )}
             rowKey={(record) => record.id}
             dataSource={data}
-            pagination={{
-              pageSize: 1000,
-            }}
+            pagination={{ pageSize: 1000 }}
           />
         </div>
       )}
 
+      {/* ========= PURE HTML TABLE FOR EXCEL EXPORT ========= */}
+      {selectedColumns?.length > 0 && (
+        <div style={{ position: "absolute", left: "-9999px", top: 0 }}>
+          <table ref={excelRef} border="1" cellPadding="4" cellSpacing="0">
+            <thead>
+              <tr>
+                {config?.columns
+                  ?.filter((c) => c?.title === "Actions" || selectedColumns?.includes(c?.dataIndex))
+                  ?.map((col) => (
+                    <th key={col.dataIndex}>{col.title}</th>
+                  ))}
+              </tr>
+            </thead>
+            <tbody>
+              {(data || []).map((row, idx) => (
+                <tr key={row.id || idx}>
+                  {config?.columns
+                    ?.filter((c) => c?.title === "Actions" || selectedColumns?.includes(c?.dataIndex))
+                    ?.map((col) => {
+                      let v = row?.[col.dataIndex];
+
+                      // relation support
+                      if (col?.references) {
+                        if (typeof col?.references?.fieldName === "function") {
+                          v =
+                            col.references.fieldName(
+                              row?.[col.dataIndex]?.data?.attributes || row
+                            ) || "N/A";
+                        } else {
+                          v =
+                            row?.[col.dataIndex]?.data?.attributes?.[col.references.fieldName] ||
+                            "N/A";
+                        }
+                      }
+
+                      // date formatting
+                      if (col.dataIndex === "bl_project_start" || col.dataIndex === "bl_project_finish") {
+                        v = v ? moment(v).format("DD-MM-YYYY") : "-";
+                      }
+
+                      if (v === null || v === undefined || v === "") v = "-";
+                      v = String(v);
+
+                      return <td key={col.dataIndex}>{v}</td>;
+                    })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {/* ===================================================== */}
+
       <Modal
         title="Print PDF"
-        visible={showsModal}
+        open={showsModal}
         onOk={onSubmit}
         onCancel={() => setShowsModal(false)}
         destroyOnClose
       >
         <label style={{ ...styles.label, marginTop: 0 }}>Letterhead</label>
-        <Select
-          value={letterheadFileName}
-          onChange={setLetterheadFileName}
-          style={styles.select}
-        >
+        <Select value={letterheadFileName} onChange={setLetterheadFileName} style={styles.select}>
           {letterheads?.map((letterhead, index) => (
             <Option key={index} value={letterhead?.file_name}>
               {letterhead?.name}
@@ -613,6 +570,7 @@ const ReportDataTable = ({
           src={`${process.env.REACT_APP_BASE_API_URL}/uploads/${letterheadFileName}`}
           style={styles.previewedImage}
           alt="Preview"
+          onError={(e) => (e.currentTarget.src = "")}
         />
       </Modal>
     </>
@@ -620,27 +578,12 @@ const ReportDataTable = ({
 };
 
 const styles = {
-  toolbar: {
-    marginBottom: 24,
-  },
-  rightToolbar: {
-    textAlign: "right",
-  },
-  pageHeader: {
-    padding: 0,
-    paddingBottom: 24,
-  },
-  label: {
-    display: "block",
-    marginBottom: 3,
-    marginTop: 6,
-  },
-  previewedImage: {
-    width: "100%",
-  },
-  select: {
-    width: "100%",
-  },
+  toolbar: { marginBottom: 24 },
+  rightToolbar: { textAlign: "right" },
+  pageHeader: { padding: 0, paddingBottom: 24 },
+  label: { display: "block", marginBottom: 3, marginTop: 6 },
+  previewedImage: { width: "100%" },
+  select: { width: "100%" },
 };
 
 export default ReportDataTable;
