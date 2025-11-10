@@ -2,6 +2,7 @@ import { axios } from "../../../../../App";
 import { v4 } from "uuid";
 import config from "../config";
 import { fetchData } from "../../../../../utils/helpers/data.helper";
+import { logPermissionError } from "../../../../../utils/helpers/api-error.helper";
 
 export const makeConfig = ({ navigate, auth }) => ({
   id: `${config?.slugs?.plural}-add`,
@@ -298,6 +299,7 @@ export const makeConfig = ({ navigate, auth }) => ({
   ],
   actions: {
     onBack: () => navigate(`/quick-projects/${config?.slugs?.plural}`),
+
     onFinish: async (values) => {
       let users_data;
 
@@ -306,29 +308,46 @@ export const makeConfig = ({ navigate, auth }) => ({
         await fetchData({
           slug: "users",
           onSuccess: (data) => {
-            users_data = data?.filter((user) => user?.username == auth.user.uid);
+            users_data = data?.filter(
+              (user) => user?.username === auth?.user?.uid
+            );
           },
         });
 
-        // Post the form data
+        // Create project
         const response = await axios.post(`/${config?.slugs?.plural}`, {
           data: {
             ...values,
             uid: v4(),
             actual_start_date: values?.actual_start_date || null,
             actual_end_date: values?.actual_end_date || null,
-            // creator: auth?.user?.id,
-            creator: users_data?.[0]?.id
+            creator: users_data?.[0]?.id,
           },
         });
 
-        // Handle successful response
         if (response?.data) {
-          await axios.post('/budget-trackers', {
-            data: {
-              project: response?.data?.data?.id
+          const projectId = response?.data?.data?.id;
+
+          // Try creating budget tracker with fallback
+          try {
+            await axios.post("/budget-trackers", {
+              data: {
+                project: projectId,
+              },
+            });
+          } catch (budgetError) {
+            const status = budgetError?.response?.status;
+            
+            if (status === 403) {
+              logPermissionError('budget-trackers', 'Create');
+            } else {
+              console.warn(
+                "Budget tracker creation failed:",
+                budgetError?.response?.data?.error?.message || budgetError?.message
+              );
             }
-          });
+            // Project creation succeeded, budget tracker creation is optional
+          }
 
           return {
             success: true,
@@ -336,10 +355,8 @@ export const makeConfig = ({ navigate, auth }) => ({
           };
         }
 
-        // Handle failed response
         throw new Error();
       } catch (error) {
-        // Handle any errors
         return {
           success: false,
           message: `Add new ${config?.entityNames?.singular?.toLowerCase()} failed!`,

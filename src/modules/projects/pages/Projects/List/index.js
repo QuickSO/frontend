@@ -284,7 +284,7 @@ const Page = () => {
       (item) => item?.attributes?.uid
     );
 
-    console.log("uid", user?.uid, record);
+    // console.log("uid", user?.uid, record);
 
     if (user?.is_admin) {
       return true;

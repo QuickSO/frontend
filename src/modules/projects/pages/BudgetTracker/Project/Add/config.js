@@ -1,6 +1,7 @@
 import { axios } from "../../../../../../App";
 import config from "../../config";
 import { v4 } from "uuid";
+import { handleApiError, logPermissionError } from "../../../../../../utils/helpers/api-error.helper";
 
 
 export const makeConfig = ({ navigate, auth }) => ({
@@ -54,13 +55,20 @@ export const makeConfig = ({ navigate, auth }) => ({
           },
         });
 
-
         if (response?.data) {
-          const editBudget = await axios.put(`/budget-trackers/${values?.budget_tracker}`, {
-            data: {
-              phase: [...phaseIds, response.data.data.id]
+          try {
+            const editBudget = await axios.put(`/budget-trackers/${values?.budget_tracker}`, {
+              data: {
+                phase: [...phaseIds, response.data.data.id]
+              }
+            });
+          } catch (updateError) {
+            const status = updateError?.response?.status;
+            if (status === 403) {
+              logPermissionError('budget-trackers', 'Update');
             }
-          })
+            // Phase created but tracker update failed - still consider success
+          }
 
           return {
             success: true,
@@ -70,9 +78,18 @@ export const makeConfig = ({ navigate, auth }) => ({
 
         throw new Error();
       } catch (error) {
+        const errorResult = handleApiError(error, 'Create', 'budget-tracker-phases');
+        
+        if (errorResult.isPermissionError) {
+          return {
+            success: false,
+            message: errorResult.message,
+          };
+        }
+        
         return {
           success: false,
-          message: `Add new ${config?.entityNames?.singular?.toLowerCase()} failed!`,
+          message: `Add new ${config?.entityNames?.singular?.toLowerCase()} failed! ${errorResult.message}`,
         };
       }
     },

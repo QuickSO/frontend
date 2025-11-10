@@ -1,6 +1,7 @@
 import { axios } from "../../../../../../App";
 import config from "../../config";
 import { v4 } from "uuid";
+import { handleApiError } from "../../../../../../utils/helpers/api-error.helper";
 
 
 export const makeConfig = ({ navigate, auth }) => ({
@@ -51,21 +52,20 @@ export const makeConfig = ({ navigate, auth }) => ({
           },
         });
 
-        console.log('Success', response)
-
         if (response?.data) {
-
           return {
             success: true,
-            message: `Edit new ${config?.entityNames?.singular?.toLowerCase()} successfully!`,
+            message: `Edit ${config?.entityNames?.singular?.toLowerCase()} successfully!`,
           };
         }
 
         throw new Error();
       } catch (error) {
+        const errorResult = handleApiError(error, 'Update', 'budget-tracker-phases');
+        
         return {
           success: false,
-          message: `Edit new ${config?.entityNames?.singular?.toLowerCase()} failed!`,
+          message: errorResult.isPermissionError ? errorResult.message : `Edit ${config?.entityNames?.singular?.toLowerCase()} failed! ${errorResult.message}`,
         };
       }
     },
