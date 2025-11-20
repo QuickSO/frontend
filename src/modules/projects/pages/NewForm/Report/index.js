@@ -274,7 +274,7 @@ const Page = () => {
       yField: "days",
       legend: false,
       meta: { days: { alias: "Planned Days" } },
-      columnWidthRatio: 0.8,
+      columnWidthRatio: 0.2,
       label: { position: "middle", style: { fill: "#FFFFFF", opacity: 0.9 } },
     };
     return <Column {...barConfig} />;
@@ -377,7 +377,7 @@ const Page = () => {
       />
 
       <div ref={exportRef} id="exportArea" style={{ padding: 12 }}>
-        <div id="completionPie">
+        <div id="pieChart">
           <div style={{ margin: "2rem 0", fontSize: "18px" }}>
             <p>Completion Status</p>
             <div style={{ border: "1px solid #E9E9E9", width: "100%", borderRadius: 8, margin: "12px 0", padding: 10 }}>
@@ -386,7 +386,7 @@ const Page = () => {
           </div>
         </div>
 
-        <div id="durationBar">
+        <div id="barGraph">
           <div style={{ margin: "2rem 0", fontSize: "18px" }}>
             <p>Planned Duration (Baseline)</p>
             <div style={{ border: "1px solid #E9E9E9", width: "100%", borderRadius: 8, margin: "12px 0", padding: 10 }}>

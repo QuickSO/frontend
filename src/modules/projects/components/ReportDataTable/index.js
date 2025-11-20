@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ReloadOutlined, PlusOutlined, DownloadOutlined } from "@ant-design/icons";
+import {
+  ReloadOutlined,
+  PlusOutlined,
+  DownloadOutlined,
+} from "@ant-design/icons";
 import {
   Table,
   Space,
@@ -15,14 +19,20 @@ import { Helmet } from "react-helmet";
 import { Link } from "react-router-dom";
 import _ from "lodash";
 import { ImFilePdf } from "react-icons/im";
-import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
+import pdfMake from "pdfmake/build/pdfmake";
 import { axios } from "../../../../App";
 import html2canvas from "html2canvas";
-import html2pdf from "html2pdf.js";
 import { DownloadTableExcel } from "react-export-table-to-excel";
 import { STRAPI_URL } from "../../../../constants";
 import moment from "moment";
+
+// Initialize pdfMake fonts safely
+try {
+  const pdfFonts = require("pdfmake/build/vfs_fonts");
+  pdfMake.vfs = pdfFonts?.pdfMake?.vfs || pdfFonts;
+} catch (e) {
+  console.warn("pdfMake fonts not loaded");
+}
 
 const { Option } = Select;
 
@@ -52,7 +62,6 @@ const ReportDataTable = ({
   const tableRef = useRef(null);
   const excelRef = useRef(null);
 
-  // Hidden containers for print/PDF
   const componentRef = useRef();
   const componentRef2 = useRef();
 
@@ -85,265 +94,353 @@ const ReportDataTable = ({
       if (resp?.data?.data?.length > 0) {
         const results = resp?.data?.data?.map((record, index) => {
           const fileName =
-            record?.attributes?.image_file?.data?.attributes?.url?.split("/")[2] || "";
+            record?.attributes?.image_file?.data?.attributes?.url?.split(
+              "/"
+            )[2] || "";
           if (index === 0) setLetterheadFileName(fileName);
-          return { id: record?.id, name: record?.attributes?.name, file_name: fileName };
+          return {
+            id: record?.id,
+            name: record?.attributes?.name,
+            file_name: fileName,
+          };
         });
         setLetterheads(results);
       }
     } catch (error) {}
   };
 
-  // ---------- jsPDF + autoTable flow ----------
+  // Modern PDF generation using pdfMake
   const downloadPDF = async () => {
-    const doc = new jsPDF();
-
-    // Capture charts
-    let barImgData = null;
-    let pieImgData = null;
-    let pieImgData2 = null;
-    const barGraph = document.getElementById("barGraph");
-    const pieChart = document.getElementById("pieChart");
-    const pieChart2 = document.getElementById("pieChart2");
-
-    if (barGraph) {
-      const canvas = await html2canvas(barGraph, { useCORS: true });
-      barImgData = canvas.toDataURL("image/png");
-    }
-    if (pieChart) {
-      const canvas = await html2canvas(pieChart, { useCORS: true });
-      pieImgData = canvas.toDataURL("image/png");
-    }
-    if (pieChart2) {
-      const canvas = await html2canvas(pieChart2, { useCORS: true });
-      pieImgData2 = canvas.toDataURL("image/png");
-    }
-
-    // Header image (guard 404s)
-    let headerB64 = null;
     try {
-      const headerResp = await axios.get(`/utils/image-to-base64?file_name=${letterheadFileName}`);
-      if (headerResp?.data?.success) headerB64 = headerResp?.data?.data;
-    } catch (e) {
-      headerB64 = null;
-    }
+      // Capture charts as images
+      let barImgData = null;
+      let pieImgData = null;
+      let pieImgData2 = null;
 
-    let finalY = 60; // after header
+      const barGraph = document.getElementById("barGraph");
+      const pieChart = document.getElementById("pieChart");
+      const pieChart2 = document.getElementById("pieChart2");
 
-    // Filter out "Actions" column
-    const filteredColumns = config?.columns?.filter((column) => column?.title !== "Actions");
+      if (barGraph) {
+        const canvas = await html2canvas(barGraph, { useCORS: true, scale: 2 });
+        barImgData = canvas.toDataURL("image/png");
+      }
+      if (pieChart) {
+        const canvas = await html2canvas(pieChart, { useCORS: true, scale: 2 });
+        pieImgData = canvas.toDataURL("image/png");
+      }
+      if (pieChart2) {
+        const canvas = await html2canvas(pieChart2, {
+          useCORS: true,
+          scale: 2,
+        });
+        pieImgData2 = canvas.toDataURL("image/png");
+      }
 
-    autoTable(doc, {
-      head: [filteredColumns?.map((column) => column?.title)],
-      body: data?.map((record) => {
-        let results = [];
-        filteredColumns?.forEach((column) => {
+      // Get letterhead image
+      let headerB64 = null;
+      try {
+        const headerResp = await axios.get(
+          `/utils/image-to-base64?file_name=${letterheadFileName}`
+        );
+        if (headerResp?.data?.success) headerB64 = headerResp?.data?.data;
+      } catch (e) {
+        headerB64 = null;
+      }
+
+      // Prepare table data
+      const filteredColumns = config?.columns?.filter(
+        (column) => column?.title !== "Actions"
+      );
+
+      // Table header
+      const tableHeader = filteredColumns?.map((column) => ({
+        text: column?.title,
+        style: "tableHeader",
+        alignment: "center",
+        bold: true,
+      }));
+
+      // Table body
+      const tableBody = data?.map((record) => {
+        return filteredColumns?.map((column) => {
           let value = record?.[column?.dataIndex];
+
           if (column?.references) {
             if (typeof column?.references?.fieldName === "function") {
               const transformer = column?.references?.fieldName;
               value = transformer(record) || "N/A";
             } else {
               value =
-                record?.[column?.dataIndex]?.data?.attributes?.[column?.references?.fieldName] ||
-                "N/A";
+                record?.[column?.dataIndex]?.data?.attributes?.[
+                  column?.references?.fieldName
+                ] || "N/A";
             }
           }
-          results.push(value);
+
+          // Handle null/undefined
+          if (value === null || value === undefined || value === "") {
+            value = "-";
+          }
+
+          return {
+            text: String(value),
+            style: "tableCell",
+            alignment: "center",
+          };
         });
-        return results;
-      }),
-      didDrawPage: function (data) {
-        if (headerB64) {
-          doc.addImage(headerB64, "JPEG", 0, 0, doc.internal.pageSize.width, 30);
+      });
+
+      // Build document content
+      const docContent = [];
+
+      // Add letterhead if available
+      if (headerB64) {
+        docContent.push({
+          image: headerB64,
+          width: 550,
+          alignment: "center",
+          margin: [0, 0, 0, 20],
+        });
+      }
+
+      // Add date range if available
+      if (
+        searchValues &&
+        (searchValues?.start_date || searchValues?.end_date)
+      ) {
+        docContent.push({
+          table: {
+            widths: ["*"],
+            body: [
+              [
+                {
+                  text: `${
+                    searchValues?.start_date
+                      ? moment(searchValues?.start_date).format("DD-MM-YYYY")
+                      : "-"
+                  }  —  ${
+                    searchValues?.end_date
+                      ? moment(searchValues?.end_date).format("DD-MM-YYYY")
+                      : "-"
+                  }`,
+                  style: "dateRange",
+                  alignment: "center",
+                  bold: true,
+                },
+              ],
+            ],
+          },
+          layout: {
+            fillColor: "#667eea",
+            hLineWidth: () => 0,
+            vLineWidth: () => 0,
+          },
+          margin: [0, 0, 0, 30],
+        });
+      }
+
+      // Add main data table
+      docContent.push({
+        table: {
+          headerRows: 1,
+          widths: Array(filteredColumns.length).fill("auto"),
+          body: [tableHeader, ...tableBody],
+        },
+        layout: {
+          fillColor: function (rowIndex) {
+            if (rowIndex === 0) return "#B3D9F2"; // Powder blue color
+            return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
+          },
+          hLineWidth: function (i, node) {
+            return i === 0 || i === node.table.body.length ? 0 : 0.5;
+          },
+          vLineWidth: function () {
+            return 0.5;
+          },
+          hLineColor: function (i) {
+            return i === 0 ? "#B3D9F2" : "#e0e0e0";
+          },
+          vLineColor: function () {
+            return "#e0e0e0";
+          },
+          paddingLeft: () => 8,
+          paddingRight: () => 8,
+          paddingTop: () => 8,
+          paddingBottom: () => 8,
+        },
+        margin: [0, 0, 0, 30],
+      });
+
+      // Add charts
+      if (barImgData) {
+        docContent.push({
+          image: barImgData,
+          width: 500,
+          alignment: "left",
+          margin: [0, 20, 0, 30],
+        });
+      }
+
+      if (pieImgData) {
+        if (config?.pie_title) {
+          docContent.push({
+            text: config?.pie_title,
+            style: "chartTitle",
+            alignment: "left",
+            margin: [0, 10, 0, 10],
+          });
         }
-        finalY = data.cursor.y + 20;
-      },
-      margin: { top: 40, left: 10, right: 10 },
-      headStyles: { fillColor: [240, 240, 240], textColor: [0, 0, 0], fontSize: 8, halign: "left" },
-      bodyStyles: { textColor: [0, 0, 0], fontSize: 8, minCellHeight: 12, halign: "left" },
-      alternateRowStyles: { fillColor: [255, 255, 255] },
-      styles: { fontSize: 8, fillColor: [255, 255, 255] },
-    });
-
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    const margin = 20;
-    const availableWidth = pageWidth - margin * 2;
-    finalY = Math.max(finalY, 60);
-
-    const drawImageWithoutBorder = (doc, imgData, x, y, maxWidth) => {
-      const imgProps = doc.getImageProperties(imgData);
-      const aspectRatio = imgProps.width / imgProps.height;
-      const finalWidth = maxWidth;
-      const finalHeight = finalWidth / aspectRatio;
-      doc.addImage(imgData, "PNG", x, y, finalWidth, finalHeight);
-      return finalHeight;
-    };
-
-    const addImageWithAutoPageBreak = (imgData, maxWidth, title) => {
-      const imgProps = doc.getImageProperties(imgData);
-      const aspectRatio = imgProps.width / imgProps.height;
-      const imgHeight = maxWidth / aspectRatio;
-
-      if (finalY + imgHeight > pageHeight - 20) {
-        doc.addPage();
-        finalY = 20;
+        docContent.push({
+          image: pieImgData,
+          width: 400,
+          alignment: "left",
+          margin: [0, 0, 0, 30],
+        });
       }
 
-      if (title) {
-        doc.setFontSize(12);
-        doc.text(title, margin, finalY);
-        finalY += 20;
+      if (pieImgData2) {
+        docContent.push({
+          image: pieImgData2,
+          width: 400,
+          alignment: "left",
+          margin: [0, 0, 0, 30],
+        });
       }
 
-      finalY += drawImageWithoutBorder(doc, imgData, margin, finalY, maxWidth);
-    };
+      // Add projects table if exists
+      if (projects_data && projects_data.length > 0) {
+        docContent.push({
+          text: config?.project_title || "Projects",
+          style: "sectionTitle",
+          margin: [0, 20, 0, 10],
+        });
 
-    if (barImgData) addImageWithAutoPageBreak(barImgData, availableWidth, "");
-    finalY += 40;
-    if (pieImgData) addImageWithAutoPageBreak(pieImgData, availableWidth, config?.pie_title);
-    if (pieImgData2) addImageWithAutoPageBreak(pieImgData2, availableWidth, config?.pie_title);
+        const projectHeader = projects_column?.map((column) => ({
+          text: column?.title,
+          style: "tableHeader",
+          alignment: "center",
+          bold: true,
+        }));
 
-    if (projects_data && projects_data.length > 0) {
-      finalY += 20;
-      doc.setFontSize(12);
-      doc.text(config?.project_title, margin, finalY);
-      finalY += 10;
-
-      autoTable(doc, {
-        head: [projects_column?.map((column) => column?.title)],
-        body: projects_data?.map((record) => {
-          let results = [];
-          projects_column?.forEach((column) => {
+        const projectBody = projects_data?.map((record) => {
+          return projects_column?.map((column) => {
             let value = record?.[column?.dataIndex];
+
             if (column?.references) {
               if (typeof column?.references?.fieldName === "function") {
                 const transformer = column?.references?.fieldName;
                 value = transformer(record) || "N/A";
               } else {
                 value =
-                  record?.[column?.dataIndex]?.data?.attributes?.[column?.references?.fieldName] ||
-                  "N/A";
+                  record?.[column?.dataIndex]?.data?.attributes?.[
+                    column?.references?.fieldName
+                  ] || "N/A";
               }
             }
-            results.push(value);
+
+            if (value === null || value === undefined || value === "") {
+              value = "-";
+            }
+
+            return {
+              text: String(value),
+              style: "tableCell",
+              alignment: "center",
+            };
           });
-          return results;
-        }),
-        startY: finalY,
-        margin: { top: 10 },
-        headStyles: { fillColor: [199, 199, 199], textColor: [0, 0, 0], fontSize: 8, halign: "left" },
-        bodyStyles: { textColor: [0, 0, 0], fontSize: 8, minCellHeight: 12, halign: "left" },
-        alternateRowStyles: { fillColor: [255, 255, 255] },
-        styles: { fontSize: 8, fillColor: [255, 255, 255] },
-      });
-    }
+        });
 
-    doc.save(`${report_name || config?.slugs?.plural}.pdf`);
+        docContent.push({
+          table: {
+            headerRows: 1,
+            widths: Array(projects_column.length).fill("auto"),
+            body: [projectHeader, ...projectBody],
+          },
+          layout: {
+            fillColor: function (rowIndex) {
+              if (rowIndex === 0) return "#B3D9F2"; // Powder blue color
+              return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
+            },
+            hLineWidth: function (i, node) {
+              return i === 0 || i === node.table.body.length ? 0 : 0.5;
+            },
+            vLineWidth: function () {
+              return 0.5;
+            },
+            hLineColor: function (i) {
+              return i === 0 ? "#B3D9F2" : "#e0e0e0";
+            },
+            vLineColor: function () {
+              return "#e0e0e0";
+            },
+            paddingLeft: () => 8,
+            paddingRight: () => 8,
+            paddingTop: () => 8,
+            paddingBottom: () => 8,
+          },
+        });
+      }
+
+      // Define document definition
+      const docDefinition = {
+        content: docContent,
+        pageSize: "A4",
+        pageOrientation: "landscape",
+        pageMargins: [20, 40, 20, 40], // [left, top, right, bottom] - Reduced horizontal margins to 20px
+        styles: {
+          tableHeader: {
+            fontSize: 9,
+            color: "#1a5490", // Darker text color for better contrast on powder blue
+            bold: true,
+            fillColor: "#B3D9F2",
+          },
+          tableCell: {
+            fontSize: 8,
+            color: "#2c3e50",
+          },
+          dateRange: {
+            fontSize: 14,
+            color: "#ffffff",
+            bold: true,
+          },
+          sectionTitle: {
+            fontSize: 14,
+            bold: true,
+            color: "#2c3e50",
+          },
+          chartTitle: {
+            fontSize: 12,
+            bold: true,
+            color: "#2c3e50",
+          },
+        },
+        defaultStyle: {
+          fontSize: 8,
+        },
+      };
+
+      // Generate and download PDF
+      pdfMake
+        .createPdf(docDefinition)
+        .download(`${report_name || config?.slugs?.plural}.pdf`);
+    } catch (error) {
+      console.error("PDF generation error:", error);
+    }
   };
-  // --------------------------------------------------------------------
-
-  // ---------- html2pdf DOM flow ----------
-  async function handlePrint() {
-    const printNode = componentRef?.current?.cloneNode(true);
-    if (!printNode) return;
-
-    printNode.style.position = "absolute";
-    printNode.style.left = "-9999px";
-    printNode.style.top = "0";
-    printNode.style.width = "794px";
-    printNode.style.padding = "12px";
-
-    const styleEl = document.createElement("style");
-    styleEl.textContent = `
-      table { table-layout: fixed !important; width: 100% !important; }
-      th, td { white-space: normal !important; word-break: break-word !important; }
-      .ant-table, .ant-table table { font-size: 11px !important; }
-      img { max-width: 100%; height: auto; }
-      /* kill any sticky / fixed cells that can leak into viewport */
-      .ant-table-sticky-holder,
-      .ant-table-sticky-scroll { display:none !important; }
-      .ant-table-thead > tr > th,
-      .ant-table-tbody > tr > td,
-      .ant-table-cell-fix-left,
-      .ant-table-cell-fix-right {
-        position: static !important; left:auto !important; right:auto !important;
-      }
-    `;
-    printNode.prepend(styleEl);
-
-    Array.from(printNode.querySelectorAll("img")).forEach((img) => {
-      img.crossOrigin = "anonymous";
-      img.addEventListener("error", () => img.remove());
-    });
-
-    const barGraph = document.getElementById("barGraph");
-    const pieChart = document.getElementById("pieChart");
-    const pieChart2 = document.getElementById("pieChart2");
-
-    const chartsWrap = document.createElement("div");
-    chartsWrap.style.padding = "24px 0";
-    chartsWrap.style.pageBreakInside = "avoid";
-    chartsWrap.style.pageBreakBefore = "always";
-    chartsWrap.style.textAlign = "center";
-
-    const addImg = (src) => {
-      const img = document.createElement("img");
-      img.src = src;
-      img.style.pageBreakInside = "avoid";
-      chartsWrap.appendChild(img);
-    };
-
-    try {
-      if (barGraph) {
-        const c = await html2canvas(barGraph, { useCORS: true });
-        addImg(c.toDataURL("image/jpeg", 1.0));
-      }
-      if (pieChart) {
-        const c = await html2canvas(pieChart, { useCORS: true });
-        addImg(c.toDataURL("image/jpeg", 1.0));
-      }
-      if (pieChart2) {
-        const c = await html2canvas(pieChart2, { useCORS: true });
-        addImg(c.toDataURL("image/jpeg", 1.0));
-      }
-    } catch (err) {
-      console.error("Chart capture error:", err);
-    }
-
-    printNode.appendChild(chartsWrap);
-
-    document.body.appendChild(printNode);
-
-    const opt = {
-      margin: [0.03, 0.3, 0.3, 0.3],
-      filename: `${config?.slugs?.plural}.pdf`,
-      image: { type: "jpeg", quality: 0.85 },
-      pagebreak: { avoid: "img, tr", mode: ["css", "legacy"] },
-      html2canvas: { scale: 2, useCORS: true, windowWidth: 794 },
-      jsPDF: { unit: "in", format: "a4", orientation: "portrait" },
-      compressImage: false,
-    };
-
-    setTimeout(() => {
-      console.log("printNode innerHTML length:", printNode.innerHTML.length);
-      html2pdf().set(opt).from(printNode).save().then(() => printNode.remove());
-    }, 150);
-  }
-  // ------------------------------------------------------------------------
 
   const onSubmit = () => {
     setShowsModal(false);
-    downloadPDF(); // always use jsPDF path
+    downloadPDF();
   };
 
   useEffect(() => {
     fetchLetterheads();
     setSelectedColumns(
-      config?.columns?.filter((column) => column?.selectable)?.map((column) => column?.dataIndex)
+      config?.columns
+        ?.filter((column) => column?.selectable)
+        ?.map((column) => column?.dataIndex)
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -369,7 +466,10 @@ const ReportDataTable = ({
             {renderButtons()}
 
             <Tooltip placement="top" title="Download PDF">
-              <Button icon={<ImFilePdf style={{ margin: "0 auto" }} />} onClick={() => setShowsModal(true)} />
+              <Button
+                icon={<ImFilePdf style={{ margin: "0 auto" }} />}
+                onClick={() => setShowsModal(true)}
+              />
             </Tooltip>
 
             <DownloadTableExcel
@@ -399,7 +499,9 @@ const ReportDataTable = ({
         <Table
           scroll={{ x: "max-content" }}
           columns={config?.columns?.filter(
-            (column) => column?.title === "Actions" || selectedColumns?.indexOf(column?.dataIndex) > -1
+            (column) =>
+              column?.title === "Actions" ||
+              selectedColumns?.indexOf(column?.dataIndex) > -1
           )}
           rowKey={(record) => record.id}
           dataSource={data}
@@ -409,85 +511,14 @@ const ReportDataTable = ({
         />
       )}
 
-      {/* Render the hidden print table ONLY when needed (prevents sticky leaks) */}
-      {use_handlePrint && showsModal && data?.length > 0 && (
-        <div
-          ref={componentRef}
-          style={{ position: "absolute", left: "-9999px", top: 0, width: "794px", padding: "12px" }}
-        >
-          <style>
-            {`
-              table { table-layout: fixed !important; width: 100% !important; }
-              th, td { white-space: normal !important; word-break: break-word !important; }
-              .ant-table, .ant-table table { font-size: 11px !important; }
-              .ant-table-sticky-holder, .ant-table-sticky-scroll { display:none !important; }
-              .ant-table-thead > tr > th,
-              .ant-table-tbody > tr > td,
-              .ant-table-cell-fix-left,
-              .ant-table-cell-fix-right {
-                position: static !important; left:auto !important; right:auto !important;
-              }
-            `}
-          </style>
-
-          {/\.(png|jpe?g)$/i.test(letterheadFileName) && (
-            <img
-              src={`${STRAPI_URL}/uploads/${letterheadFileName}`}
-              alt="Letterhead"
-              crossOrigin="anonymous"
-              onError={(e) => e.currentTarget.remove()}
-              style={{ width: "100%", height: "150px", zIndex: -1, marginBottom: "40px", objectFit: "cover" }}
-            />
-          )}
-
-          {searchValues && (searchValues?.start_date || searchValues?.end_date) && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                textAlign: "center",
-                margin: "0 0 50px",
-              }}
-            >
-              <p style={{ fontSize: "20px" }}>
-                {searchValues?.start_date ? moment(searchValues?.start_date).format("DD-MM-YYYY") : "-"}
-                &nbsp; - &nbsp;
-                {searchValues?.end_date ? moment(searchValues?.end_date).format("DD-MM-YYYY") : "-"}
-              </p>
-            </div>
-          )}
-
-          <Table
-            scroll={{ x: "max-content" }}
-            columns={config?.columns?.filter(
-              (column) =>
-                column?.title === "Actions" || selectedColumns?.indexOf(column?.dataIndex) > -1
-            )}
-            rowKey={(record) => record.id}
-            dataSource={data}
-            pagination={false}
-            loading={loading}
-            onRow={(record) => ({ onClick: () => handleRowClick(record) })}
-          />
-        </div>
-      )}
-
-      {/* Gate the projects print table too */}
-      {use_handlePrint && showsModal && projects_data?.length > 0 && (
-        <div ref={componentRef2} style={{ position: "absolute", left: "-9999px", top: 0 }}>
-          <Table dataSource={projects_data} columns={projects_column} pagination={10} />
-        </div>
-      )}
-
-      {/* (Legacy) Hidden AntD table – safe to keep, not referenced by Excel */}
       {selectedColumns?.length > 0 && (
         <div ref={tableRef} style={{ display: "none" }}>
           <Table
             scroll={{ x: "max-content" }}
             columns={config?.columns?.filter(
               (column) =>
-                column?.title === "Actions" || selectedColumns?.indexOf(column?.dataIndex) > -1
+                column?.title === "Actions" ||
+                selectedColumns?.indexOf(column?.dataIndex) > -1
             )}
             rowKey={(record) => record.id}
             dataSource={data}
@@ -496,14 +527,17 @@ const ReportDataTable = ({
         </div>
       )}
 
-      {/* ========= PURE HTML TABLE FOR EXCEL EXPORT ========= */}
       {selectedColumns?.length > 0 && (
         <div style={{ position: "absolute", left: "-9999px", top: 0 }}>
           <table ref={excelRef} border="1" cellPadding="4" cellSpacing="0">
             <thead>
               <tr>
                 {config?.columns
-                  ?.filter((c) => c?.title === "Actions" || selectedColumns?.includes(c?.dataIndex))
+                  ?.filter(
+                    (c) =>
+                      c?.title === "Actions" ||
+                      selectedColumns?.includes(c?.dataIndex)
+                  )
                   ?.map((col) => (
                     <th key={col.dataIndex}>{col.title}</th>
                   ))}
@@ -513,11 +547,14 @@ const ReportDataTable = ({
               {(data || []).map((row, idx) => (
                 <tr key={row.id || idx}>
                   {config?.columns
-                    ?.filter((c) => c?.title === "Actions" || selectedColumns?.includes(c?.dataIndex))
+                    ?.filter(
+                      (c) =>
+                        c?.title === "Actions" ||
+                        selectedColumns?.includes(c?.dataIndex)
+                    )
                     ?.map((col) => {
                       let v = row?.[col.dataIndex];
 
-                      // relation support
                       if (col?.references) {
                         if (typeof col?.references?.fieldName === "function") {
                           v =
@@ -526,13 +563,16 @@ const ReportDataTable = ({
                             ) || "N/A";
                         } else {
                           v =
-                            row?.[col.dataIndex]?.data?.attributes?.[col.references.fieldName] ||
-                            "N/A";
+                            row?.[col.dataIndex]?.data?.attributes?.[
+                              col.references.fieldName
+                            ] || "N/A";
                         }
                       }
 
-                      // date formatting
-                      if (col.dataIndex === "bl_project_start" || col.dataIndex === "bl_project_finish") {
+                      if (
+                        col.dataIndex === "bl_project_start" ||
+                        col.dataIndex === "bl_project_finish"
+                      ) {
                         v = v ? moment(v).format("DD-MM-YYYY") : "-";
                       }
 
@@ -547,7 +587,6 @@ const ReportDataTable = ({
           </table>
         </div>
       )}
-      {/* ===================================================== */}
 
       <Modal
         title="Print PDF"
@@ -557,7 +596,11 @@ const ReportDataTable = ({
         destroyOnClose
       >
         <label style={{ ...styles.label, marginTop: 0 }}>Letterhead</label>
-        <Select value={letterheadFileName} onChange={setLetterheadFileName} style={styles.select}>
+        <Select
+          value={letterheadFileName}
+          onChange={setLetterheadFileName}
+          style={styles.select}
+        >
           {letterheads?.map((letterhead, index) => (
             <Option key={index} value={letterhead?.file_name}>
               {letterhead?.name}
