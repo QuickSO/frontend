@@ -6,6 +6,8 @@ import HomePage from "../pages";
 
 import * as QuickProjects from "./quick-projects.route";
 import * as Dashboard from "./dashboard.route";
+import * as OrganizedUploads from "./organized-uploads.route";
+import * as FileViewer from "./file-viewer.route";
 
 export const register = (props) => {
   const basePath = "/quick-drive";
@@ -14,6 +16,8 @@ export const register = (props) => {
     <Route path={basePath} element={<QuickTeams />}>
       {QuickProjects.register()}
       {Dashboard.register()}
+      {OrganizedUploads.register()}
+      {FileViewer.register()}
 
       {/* <Route path={basePath} element={<HomePage />} /> */}
       <Route

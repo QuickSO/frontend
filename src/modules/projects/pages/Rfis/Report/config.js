@@ -38,9 +38,6 @@ export default {
       title: "Description of Task",
       dataIndex: "task_description",
       selectable: true,
-      references: {
-        fieldName: "task_description",
-      },
     },
     {
       title: "Assigned To",

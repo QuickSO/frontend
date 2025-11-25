@@ -153,15 +153,15 @@ const ReportDataTable = ({
         (column) => column?.title !== "Actions"
       );
 
-      // Table header
+      // Table header with left alignment
       const tableHeader = filteredColumns?.map((column) => ({
         text: column?.title,
         style: "tableHeader",
-        alignment: "center",
+        alignment: "left",
         bold: true,
       }));
 
-      // Table body
+      // Table body with left alignment
       const tableBody = data?.map((record) => {
         return filteredColumns?.map((column) => {
           let value = record?.[column?.dataIndex];
@@ -184,9 +184,9 @@ const ReportDataTable = ({
           }
 
           return {
-            text: String(value),
+            text: String(value).substring(0, 50),
             style: "tableCell",
-            alignment: "center",
+            alignment: "left",
           };
         });
       });
@@ -194,13 +194,13 @@ const ReportDataTable = ({
       // Build document content
       const docContent = [];
 
-      // Add letterhead if available
+      // Add letterhead if available - FULL WIDTH
       if (headerB64) {
         docContent.push({
           image: headerB64,
-          width: 550,
+          width: 595, // Full A4 portrait width
           alignment: "center",
-          margin: [0, 0, 0, 20],
+          margin: [0, 0, 0, 15],
         });
       }
 
@@ -236,49 +236,234 @@ const ReportDataTable = ({
             hLineWidth: () => 0,
             vLineWidth: () => 0,
           },
-          margin: [0, 0, 0, 30],
+          margin: [15, 0, 15, 20],
         });
       }
 
-      // Add main data table
-      docContent.push({
-        table: {
-          headerRows: 1,
-          widths: Array(filteredColumns.length).fill("auto"),
-          body: [tableHeader, ...tableBody],
-        },
-        layout: {
-          fillColor: function (rowIndex) {
-            if (rowIndex === 0) return "#B3D9F2"; // Powder blue color
-            return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
-          },
-          hLineWidth: function (i, node) {
-            return i === 0 || i === node.table.body.length ? 0 : 0.5;
-          },
-          vLineWidth: function () {
-            return 0.5;
-          },
-          hLineColor: function (i) {
-            return i === 0 ? "#B3D9F2" : "#e0e0e0";
-          },
-          vLineColor: function () {
-            return "#e0e0e0";
-          },
-          paddingLeft: () => 8,
-          paddingRight: () => 8,
-          paddingTop: () => 8,
-          paddingBottom: () => 8,
-        },
-        margin: [0, 0, 0, 30],
-      });
+      // Check if this is New Forms report for split table logic
+      const isNewFormsReport = config?.pageTitle?.toLowerCase().includes('new form');
 
-      // Add charts
+      if (isNewFormsReport && filteredColumns.length > 7) {
+        // SPLIT TABLE LOGIC FOR NEW FORMS
+        // Find the index of "Activity Name" column
+        const activityNameIndex = filteredColumns.findIndex(
+          col => col.title.toLowerCase().includes('activity')
+        );
+        
+        // If Activity Name found, split there; otherwise split at middle
+        const splitIndex = activityNameIndex !== -1 ? activityNameIndex + 1 : Math.ceil(filteredColumns.length / 2);
+        
+        // First 2 columns (task_code and contract_short_name)
+        const firstTwoColumns = filteredColumns.slice(0, 2);
+        
+        // First table: first 2 columns + columns up to Activity Name
+        const firstTableColumns = filteredColumns.slice(0, splitIndex);
+        
+        // Second table: first 2 columns + remaining columns
+        const remainingColumns = filteredColumns.slice(splitIndex);
+        const secondTableColumns = [...firstTwoColumns, ...remainingColumns];
+
+        // ===== FIRST TABLE =====
+        const firstTableHeader = firstTableColumns.map((column) => ({
+          text: column?.title,
+          style: "tableHeader",
+          alignment: "left",
+          bold: true,
+        }));
+
+        const firstTableBody = data?.map((record) => {
+          return firstTableColumns.map((column) => {
+            let value = record?.[column?.dataIndex];
+
+            if (column?.references) {
+              if (typeof column?.references?.fieldName === "function") {
+                const transformer = column?.references?.fieldName;
+                value = transformer(record) || "N/A";
+              } else {
+                value =
+                  record?.[column?.dataIndex]?.data?.attributes?.[
+                    column?.references?.fieldName
+                  ] || "N/A";
+              }
+            }
+
+            if (value === null || value === undefined || value === "") {
+              value = "-";
+            }
+
+            return {
+              text: String(value).substring(0, 50),
+              style: "tableCell",
+              alignment: "left",
+            };
+          });
+        });
+
+        // Calculate intelligent column widths for first table
+        const firstTableWidths = firstTableColumns.map((col) => {
+          const title = col.title.toLowerCase();
+          if (title.includes('task') && title.includes('code')) return 40; // task_code
+          if (title.includes('contract')) return 55; // contract_short_name - INCREASED
+          if (title.includes('structure') && title.includes('type')) return 38;
+          if (title.includes('structure') && !title.includes('type')) return 38;
+          if (title.includes('component') && title.includes('id')) return 42;
+          if (title.includes('component') && !title.includes('id')) return 42;
+          if (title.includes('activity')) return '*'; // Activity Name gets remaining space
+          return '*';
+        });
+
+        docContent.push({
+          table: {
+            headerRows: 1,
+            widths: firstTableWidths,
+            body: [firstTableHeader, ...firstTableBody],
+          },
+          layout: {
+            fillColor: function (rowIndex) {
+              if (rowIndex === 0) return "#B3D9F2";
+              return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
+            },
+            hLineWidth: function (i, node) {
+              return i === 0 || i === node.table.body.length ? 0 : 0.5;
+            },
+            vLineWidth: function () {
+              return 0.5;
+            },
+            hLineColor: function (i) {
+              return i === 0 ? "#B3D9F2" : "#e0e0e0";
+            },
+            vLineColor: function () {
+              return "#e0e0e0";
+            },
+            paddingLeft: () => 3,
+            paddingRight: () => 3,
+            paddingTop: () => 5,
+            paddingBottom: () => 5,
+          },
+          margin: [15, 0, 15, 20],
+        });
+
+        // ===== SECOND TABLE (with first 2 columns repeated) =====
+        const secondTableHeader = secondTableColumns.map((column) => ({
+          text: column?.title,
+          style: "tableHeader",
+          alignment: "left",
+          bold: true,
+        }));
+
+        const secondTableBody = data?.map((record) => {
+          return secondTableColumns.map((column) => {
+            let value = record?.[column?.dataIndex];
+
+            if (column?.references) {
+              if (typeof column?.references?.fieldName === "function") {
+                const transformer = column?.references?.fieldName;
+                value = transformer(record) || "N/A";
+              } else {
+                value =
+                  record?.[column?.dataIndex]?.data?.attributes?.[
+                    column?.references?.fieldName
+                  ] || "N/A";
+              }
+            }
+
+            if (value === null || value === undefined || value === "") {
+              value = "-";
+            }
+
+            return {
+              text: String(value).substring(0, 50),
+              style: "tableCell",
+              alignment: "left",
+            };
+          });
+        });
+
+        // Calculate intelligent column widths for second table
+        const secondTableWidths = secondTableColumns.map((col) => {
+          const title = col.title.toLowerCase();
+          if (title.includes('task') && title.includes('code')) return 38; // task_code - slightly reduced
+          if (title.includes('contract')) return 55; // contract_short_name - INCREASED
+          if (title.includes('weightage')) return 42;
+          if (title === 'unit' || title.includes('unit')) return 32;
+          if (title === 'scope' || title.includes('scope')) return 32; // Narrow for numbers
+          if (title.includes('completed')) return 38; // Narrow for numbers
+          if (title.includes('bl project') || title.includes('project')) return '*'; // Dates get remaining space
+          return '*';
+        });
+
+        docContent.push({
+          table: {
+            headerRows: 1,
+            widths: secondTableWidths,
+            body: [secondTableHeader, ...secondTableBody],
+          },
+          layout: {
+            fillColor: function (rowIndex) {
+              if (rowIndex === 0) return "#B3D9F2";
+              return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
+            },
+            hLineWidth: function (i, node) {
+              return i === 0 || i === node.table.body.length ? 0 : 0.5;
+            },
+            vLineWidth: function () {
+              return 0.5;
+            },
+            hLineColor: function (i) {
+              return i === 0 ? "#B3D9F2" : "#e0e0e0";
+            },
+            vLineColor: function () {
+              return "#e0e0e0";
+            },
+            paddingLeft: () => 3,
+            paddingRight: () => 3,
+            paddingTop: () => 5,
+            paddingBottom: () => 5,
+          },
+          margin: [15, 25, 15, 20], // Extra top margin for spacing between tables
+        });
+
+      } else {
+        // NORMAL TABLE FOR OTHER REPORTS
+        docContent.push({
+          table: {
+            headerRows: 1,
+            widths: Array(filteredColumns.length).fill("*"), // Equal width distribution
+            body: [tableHeader, ...tableBody],
+          },
+          layout: {
+            fillColor: function (rowIndex) {
+              if (rowIndex === 0) return "#B3D9F2";
+              return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
+            },
+            hLineWidth: function (i, node) {
+              return i === 0 || i === node.table.body.length ? 0 : 0.5;
+            },
+            vLineWidth: function () {
+              return 0.5;
+            },
+            hLineColor: function (i) {
+              return i === 0 ? "#B3D9F2" : "#e0e0e0";
+            },
+            vLineColor: function () {
+              return "#e0e0e0";
+            },
+            paddingLeft: () => 4,
+            paddingRight: () => 4,
+            paddingTop: () => 5,
+            paddingBottom: () => 5,
+          },
+          margin: [15, 0, 15, 20],
+        });
+      }
+
+      // Add charts with uniform margins and left alignment
       if (barImgData) {
         docContent.push({
           image: barImgData,
           width: 500,
           alignment: "left",
-          margin: [0, 20, 0, 30],
+          margin: [15, 20, 15, 20],
         });
       }
 
@@ -288,23 +473,23 @@ const ReportDataTable = ({
             text: config?.pie_title,
             style: "chartTitle",
             alignment: "left",
-            margin: [0, 10, 0, 10],
+            margin: [15, 10, 15, 10],
           });
         }
         docContent.push({
           image: pieImgData,
-          width: 400,
+          width: 350,
           alignment: "left",
-          margin: [0, 0, 0, 30],
+          margin: [15, 0, 15, 20],
         });
       }
 
       if (pieImgData2) {
         docContent.push({
           image: pieImgData2,
-          width: 400,
+          width: 350,
           alignment: "left",
-          margin: [0, 0, 0, 30],
+          margin: [15, 0, 15, 20],
         });
       }
 
@@ -313,13 +498,14 @@ const ReportDataTable = ({
         docContent.push({
           text: config?.project_title || "Projects",
           style: "sectionTitle",
-          margin: [0, 20, 0, 10],
+          alignment: "left",
+          margin: [15, 20, 15, 10],
         });
 
         const projectHeader = projects_column?.map((column) => ({
           text: column?.title,
           style: "tableHeader",
-          alignment: "center",
+          alignment: "left",
           bold: true,
         }));
 
@@ -344,9 +530,9 @@ const ReportDataTable = ({
             }
 
             return {
-              text: String(value),
+              text: String(value).substring(0, 50),
               style: "tableCell",
-              alignment: "center",
+              alignment: "left",
             };
           });
         });
@@ -354,12 +540,12 @@ const ReportDataTable = ({
         docContent.push({
           table: {
             headerRows: 1,
-            widths: Array(projects_column.length).fill("auto"),
+            widths: Array(projects_column.length).fill("*"),
             body: [projectHeader, ...projectBody],
           },
           layout: {
             fillColor: function (rowIndex) {
-              if (rowIndex === 0) return "#B3D9F2"; // Powder blue color
+              if (rowIndex === 0) return "#B3D9F2";
               return rowIndex % 2 === 0 ? "#f8f9fa" : "#ffffff";
             },
             hLineWidth: function (i, node) {
@@ -374,11 +560,12 @@ const ReportDataTable = ({
             vLineColor: function () {
               return "#e0e0e0";
             },
-            paddingLeft: () => 8,
-            paddingRight: () => 8,
-            paddingTop: () => 8,
-            paddingBottom: () => 8,
+            paddingLeft: () => 4,
+            paddingRight: () => 4,
+            paddingTop: () => 5,
+            paddingBottom: () => 5,
           },
+          margin: [15, 0, 15, 20],
         });
       }
 
@@ -386,37 +573,37 @@ const ReportDataTable = ({
       const docDefinition = {
         content: docContent,
         pageSize: "A4",
-        pageOrientation: "landscape",
-        pageMargins: [20, 40, 20, 40], // [left, top, right, bottom] - Reduced horizontal margins to 20px
+        pageOrientation: "portrait",
+        pageMargins: [0, 0, 0, 40], // Zero side margins for letterhead, content uses its own margins
         styles: {
           tableHeader: {
-            fontSize: 9,
-            color: "#1a5490", // Darker text color for better contrast on powder blue
+            fontSize: 7,
+            color: "#1a5490",
             bold: true,
             fillColor: "#B3D9F2",
           },
           tableCell: {
-            fontSize: 8,
+            fontSize: 6.5,
             color: "#2c3e50",
           },
           dateRange: {
-            fontSize: 14,
+            fontSize: 12,
             color: "#ffffff",
             bold: true,
           },
           sectionTitle: {
-            fontSize: 14,
+            fontSize: 12,
             bold: true,
             color: "#2c3e50",
           },
           chartTitle: {
-            fontSize: 12,
+            fontSize: 10,
             bold: true,
             color: "#2c3e50",
           },
         },
         defaultStyle: {
-          fontSize: 8,
+          fontSize: 7,
         },
       };
 
@@ -444,7 +631,7 @@ const ReportDataTable = ({
   }, []);
 
   return (
-    <>
+    <div style={styles.container}>
       <Helmet>
         <title>{config?.pageTitle}</title>
       </Helmet>
@@ -497,6 +684,7 @@ const ReportDataTable = ({
 
       {data && selectedColumns?.length > 0 && (
         <Table
+          style={styles.table}
           scroll={{ x: "max-content" }}
           columns={config?.columns?.filter(
             (column) =>
@@ -616,14 +804,21 @@ const ReportDataTable = ({
           onError={(e) => (e.currentTarget.src = "")}
         />
       </Modal>
-    </>
+    </div>
   );
 };
 
 const styles = {
+  container: {
+    margin: "24px",
+    textAlign: "left",
+  },
   toolbar: { marginBottom: 24 },
-  rightToolbar: { textAlign: "right" },
-  pageHeader: { padding: 0, paddingBottom: 24 },
+  rightToolbar: { textAlign: "left" },
+  pageHeader: { padding: 0, paddingBottom: 24, textAlign: "left" },
+  table: {
+    textAlign: "left",
+  },
   label: { display: "block", marginBottom: 3, marginTop: 6 },
   previewedImage: { width: "100%" },
   select: { width: "100%" },

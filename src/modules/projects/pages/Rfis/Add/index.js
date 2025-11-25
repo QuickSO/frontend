@@ -1,3 +1,4 @@
+// src/modules/projects/pages/Rfis/Add/index.js
 import React, { useState, useEffect } from "react";
 import { AddForm } from "../../../components";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -15,8 +16,14 @@ const Page = () => {
   const projectIdFromQuery = searchParams.get("project");
 
   const [values, setValues] = useState({
-    once_answered: [true, false]?.map((item) => ({ value: item, label: item ? "Yes" : "No" })),
-    distribution_list: ["Complaint", "Delay", "Query"]?.map((item) => ({ value: item, label: item })),
+    once_answered: [true, false]?.map((item) => ({
+      value: item,
+      label: item ? "Yes" : "No",
+    })),
+    distribution_list: ["Complaint", "Delay", "Query"]?.map((item) => ({
+      value: item,
+      label: item,
+    })),
     assigned_to: [],
     project: [],
     company_name: [],
@@ -40,12 +47,14 @@ const Page = () => {
     {
       slug: "projects",
       transformer: (item) => ({ value: item?.id, label: item?.name }),
-      onSuccess: (data) => setValues((prev) => ({ ...prev, project: data })),
+      onSuccess: (data) =>
+        setValues((prev) => ({ ...prev, project: data })),
     },
     {
       slug: "companies",
       transformer: (item) => ({ value: item?.id, label: item?.name }),
-      onSuccess: (data) => setValues((prev) => ({ ...prev, company_name: data })),
+      onSuccess: (data) =>
+        setValues((prev) => ({ ...prev, company_name: data })),
     },
   ];
 
@@ -60,7 +69,9 @@ const Page = () => {
     };
     try {
       const response = await axios.get(
-        `${process.env.REACT_APP_API_URL || "http://localhost:1337"}/tasks?${qs.stringify(queryObject)}`
+        `${
+          process.env.REACT_APP_API_URL || "http://localhost:1337"
+        }/tasks?${qs.stringify(queryObject)}`
       );
       const tasks =
         response?.data?.data?.map((task) => ({

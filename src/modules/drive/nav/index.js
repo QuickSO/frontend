@@ -2,6 +2,7 @@ import { MdArrowBack } from "react-icons/md";
 import { BiCategoryAlt } from "react-icons/bi";
 import { BsTrash, BsFolder } from "react-icons/bs";
 import { RiPieChart2Fill } from "react-icons/ri";
+import { AiOutlineFolderOpen } from "react-icons/ai";
 
 const BASE_SLUG = "/quick-drive";
 
@@ -34,6 +35,11 @@ export const makeNavbar = ({ navigate, user }) => {
       id: "dashboard",
       label: "Dashboard",
       icon: <RiPieChart2Fill style={styles.icon} />,
+    }),
+    makeItem({
+      id: "organized-uploads",
+      label: "All Uploads",
+      icon: <AiOutlineFolderOpen style={styles.icon} />,
     }),
     makeItem({
       id: "my-drive",
@@ -75,7 +81,8 @@ export const makeNavbar = ({ navigate, user }) => {
           filteredItems?.push(item);
         }
       } else {
-        if (roles?.includes(`QUICK-DRIVE.${uid?.toUpperCase()}`)) {
+        // "All Uploads" (organized-uploads) should be visible to anyone who can access Quick Drive
+        if (uid === "organized-uploads" || roles?.includes(`QUICK-DRIVE.${uid?.toUpperCase()}`)) {
           filteredItems?.push(item);
         }
       }

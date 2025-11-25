@@ -137,6 +137,11 @@ const Page = () => {
             ? `${attrs.verified_by.data.attributes.first_name || ""} ${attrs.verified_by.data.attributes.last_name || ""}`.trim()
             : "";
 
+          const taskDescription =
+            attrs?.task_description?.data?.attributes?.name ||
+            attrs?.work_desc ||
+            "";
+
           return {
             id: item?.id,
             ...attrs,
@@ -144,6 +149,7 @@ const Page = () => {
             employee,
             reply_person,
             rfi_number: attrs?.rfi_number || attrs?.id || null,
+            task_description: taskDescription,
           };
         });
 

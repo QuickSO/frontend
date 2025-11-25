@@ -7,10 +7,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import { AddForm } from "../../../components";
 import { useParams, useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
-import { Button, notification, Typography, Select, Input, Card, Descriptions } from "antd";
+import { Button, notification, Typography, Select, Input, Card, Descriptions, Modal } from "antd";
 import qs from "qs";
 import { axios as appAxios } from "../../../../../App"; // MUST inject Authorization
 import axios from "axios";
+import { STRAPI_URL } from "../../../../../constants";
 import dayjs from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
 dayjs.extend(customParseFormat);
@@ -18,7 +19,13 @@ dayjs.extend(customParseFormat);
 const { Text } = Typography;
 const { TextArea } = Input;
 
-const API_URL = process.env.REACT_APP_API_URL || "http://localhost:1337";
+// API base (may include `/api`) – used for JSON requests.
+const API_URL = process.env.REACT_APP_API_URL || "http://localhost:1337/api";
+// File base should NOT include `/api`; prefer STRAPI_URL, otherwise strip `/api` if present.
+const FILE_BASE_URL = (STRAPI_URL || API_URL.replace(/\/api\/?$/, "") || "http://localhost:1337").replace(
+  /\/$/,
+  ""
+);
 
 /* -------------------------------------------------------------------------- */
 /*                                   Helpers                                  */
@@ -126,16 +133,33 @@ const compact = (obj) =>
 const extractMediaIds = (list = []) =>
   (Array.isArray(list) ? list : [])
     .map((f) => {
-      if (f?.id) return f.id; // existing media
-      const resp = f?.response;
+      if (f?.id) return f.id;
+      const resp =
+        f?.response ||
+        f?.originFileObj?.response ||
+        null;
+
       if (!resp) return null;
 
-      if (Array.isArray(resp)) return resp[0]?.id || null; // some uploaders return array
-      if (resp?.id) return resp.id || null;
+      if (Array.isArray(resp)) {
+        const first = resp[0];
+        if (!first) return null;
+        if (first.id) return first.id;
+        if (first.data?.id) return first.data.id;
+        return null;
+      }
 
-      const nested = f?.originFileObj?.response;
-      if (Array.isArray(nested)) return nested[0]?.id || null;
-      if (nested?.id) return nested.id || null;
+      if (resp.id) return resp.id;
+
+      if (Array.isArray(resp.data)) {
+        const first = resp.data[0];
+        if (!first) return null;
+        if (first.id) return first.id;
+        if (first.data?.id) return first.data.id;
+        return null;
+      }
+
+      if (resp.data?.id) return resp.data.id;
 
       return null;
     })
@@ -166,6 +190,8 @@ const Page = () => {
   });
 
   const [record, setRecord] = useState(null);
+  const [previewFile, setPreviewFile] = useState(null);
+  const [previewVisible, setPreviewVisible] = useState(false);
 
   const WF = {
     STAGE1: "PENDING_STAGE_1",
@@ -272,14 +298,27 @@ const Page = () => {
 
       // Media mapped for AntD Upload (keep id!)
       drawing_rfi: Array.isArray(a?.drawing_rfi?.data)
-        ? a.drawing_rfi.data.map((f) => ({
-            id: f.id,
-            uid: String(f.id),
-            name: f.attributes?.name,
-            url: f.attributes?.url?.startsWith("http")
-              ? f.attributes.url
-              : `${API_URL}${f.attributes?.url}`,
-          }))
+        ? a.drawing_rfi.data.map((f) => {
+            const attrs = f.attributes || {};
+            // Prefer a smaller preview size if available
+            const fmts = attrs.formats || {};
+            const rawUrl =
+              fmts.medium?.url ||
+              fmts.small?.url ||
+              fmts.thumbnail?.url ||
+              attrs.url ||
+              "";
+            const fullUrl =
+              rawUrl.startsWith("http") || rawUrl.startsWith("blob:")
+                ? rawUrl
+                : `${FILE_BASE_URL}${rawUrl}`;
+            return {
+              id: f.id,
+              uid: String(f.id),
+              name: attrs.name,
+              url: fullUrl,
+            };
+          })
         : [],
     };
 
@@ -307,8 +346,8 @@ const Page = () => {
     .map(norm)
     .includes(WF.REJECTED);
 
-  // Only Admin/Contractors can edit, and only while rejected
-  const CAN_EDIT_FORM = (IS_ADMIN || hasContractorsRole(auth?.user)) && isRejected;
+  // Edit access is globally disabled for this form: always read-only.
+  const CAN_EDIT_FORM = false;
 
   const isAssignee =
     (myEmployeeId && record?.assigned_to && Number(myEmployeeId) === Number(record.assigned_to)) ||
@@ -406,6 +445,50 @@ const Page = () => {
     return { s1, s2 };
   }, [record]);
 
+  // Users allowed to view uploaded RFI documents:
+  // - Admins
+  // - Current assignee (approver at this stage)
+  // - Anyone who can edit the form (rejected + contractors/admin)
+  const CAN_VIEW_DRAWING = IS_ADMIN || isAssignee || CAN_EDIT_FORM;
+
+  const renderPreviewContent = () => {
+    if (!previewFile) return null;
+
+    if (!previewFile.url) {
+      return <Text>File URL is missing, cannot preview.</Text>;
+    }
+
+    const url =
+      previewFile.url.startsWith("http") || previewFile.url.startsWith("blob:")
+        ? previewFile.url
+        : `${FILE_BASE_URL}${previewFile.url}`;
+
+    const nameOrUrl = previewFile.name || previewFile.url || "";
+    const ext = nameOrUrl.toLowerCase();
+
+    if (ext.match(/\.(jpg|jpeg|png|gif|bmp|webp|svg)$/)) {
+      return (
+        <img
+          src={url}
+          alt={previewFile.name}
+          style={{ maxWidth: "100%", maxHeight: "70vh", objectFit: "contain" }}
+        />
+      );
+    }
+
+    if (ext.endsWith(".pdf")) {
+      return (
+        <iframe
+          src={url}
+          style={{ width: "100%", height: "70vh", border: "none" }}
+          title={previewFile.name}
+        />
+      );
+    }
+
+    return <Text>Preview not available for this file type.</Text>;
+  };
+
   /* ---------------------------------- Render --------------------------------- */
 
   const baseConfig = require("./config").makeConfig({ navigate, auth });
@@ -481,6 +564,47 @@ const Page = () => {
           />
         </div>
       </div>
+
+      {/* Uploaded documents (read-only) - only for approvers/admins/editors */}
+      {CAN_VIEW_DRAWING && Array.isArray(record?.drawing_rfi) && record.drawing_rfi.length > 0 && (
+        <Card size="small" style={{ marginTop: 16 }}>
+          <Descriptions
+            column={1}
+            size="small"
+            labelStyle={{ width: 180, fontWeight: 600 }}
+            title="Uploaded Documents"
+          >
+            {record.drawing_rfi.map((file) => (
+              <Descriptions.Item key={file.id || file.uid} label={file.name || "File"}>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setPreviewFile(file);
+                    setPreviewVisible(true);
+                  }}
+                >
+                  View
+                </Button>
+              </Descriptions.Item>
+            ))}
+          </Descriptions>
+        </Card>
+      )}
+
+      <Modal
+        title={previewFile?.name || "Preview"}
+        open={previewVisible}
+        onCancel={() => setPreviewVisible(false)}
+        footer={[
+          <Button key="close" onClick={() => setPreviewVisible(false)}>
+            Close
+          </Button>,
+        ]}
+        width={800}
+        centered
+      >
+        {renderPreviewContent()}
+      </Modal>
 
       {/* Stage panel */}
       {!isApproved && (
